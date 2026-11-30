@@ -64,6 +64,24 @@ The operation generation, target context, foreground editor and expected text
 must still agree before a delayed operation may edit. A cached caret or a reused
 accessibility element is evidence to validate, not permission to edit new text.
 
+Registered shortcuts may receive `WM_HOTKEY` before a generated chord releases
+its keys. A 600 ms release observation records only that registered binding's
+trigger/modifier categories, cloned complete native owner/focus identity and the
+input hold's lifetime serial. Its matching
+generated key-up events pass through without clearing the already accepted
+request, and retire initial-release bookkeeping only in that same hold. A final
+release can outlive its retired hold, but cannot change a replacement hold in
+the same window. No key-down is
+recognized or dispatched by this observation. Wrong keys/modifiers, duplicate
+releases, changed owner/focus, pause, expiry and lower-integrity generated events
+retain ordinary cancellation; input resets clear the observation. Existing
+generation, exact-selection and clipboard checks still authorize the actual edit.
+Bare Ctrl taps and normal physical shortcut recognition keep their existing paths.
+New registered requests are refused while conversion or held input is unsettled.
+Manual/automatic hold reuse requires the same complete native editor identity,
+including the focused pane; sharing a Word frame alone cannot retarget queued
+input. A new hold or ordinary input reset retires the earlier release observation.
+
 Keyboard and mouse hooks are installed and pumped on their own MTA thread.
 WinForms, clipboard/OLE and Word calls must not block that thread or hold its
 state gate while waiting on a provider. Pending paste-focus classification runs
@@ -183,6 +201,23 @@ process. Ribbon fields, search controls and menus do not qualify through this
 additional path. A Word range selected by automation does not alone establish
 typing focus in the corresponding pane.
 
+Draft/Outline footnote and endnote panes use a native reader in `WordNotes`.
+Their UIA `TextPattern.GetSelection` can throw `E_FAIL` even with correct focus.
+The reader requires the foreground Word-owned `_WwG` host, the existing document
+focus guard, the secondary pane, a matching footnote/endnote split and story,
+and a Draft/Outline body pane. It refuses read-only/protected documents,
+noncontiguous selections and structural note/field marks. Observations retain
+document identity, the individual note's bounds/body reference, and native
+focus/positions; every selection, restoration and
+result check binds again and verifies current ownership and exact visible text.
+The visible revision map supplies native endpoints when deleted text is hidden.
+Caret/selection/trigger discovery and queued-typing recovery share this reader;
+formatting, replacement and grouped undo still use `WordSelection`. A native note
+selection is checked against the transaction's bound document/story/range at
+entry and immediately before undo/edit starts. Context and caret movement stay
+inside that individual note, and clipped context edges do not prove complete
+words. Other Word stories and text fields retain their existing reader paths.
+
 Modern Comments panels and contextual bubbles are separate UIA editors hosted
 by Word-owned `NetUIHWND` or `_WwG` windows. A direct focused-element query can return the legacy
 body provider even while a comment is being typed. Only the hidden
@@ -249,9 +284,21 @@ CLR-object deserializer. Unknown types or incomplete data decline the whole
 backup. UTF-16 units, stream bytes, raster pixels/DPI and vector bytes are retained.
 The parent rechecks the sequence and native Unicode data before accepting a backup;
 existing restore ownership/sequence checks remain. Timeout, process death or
-malformed output release only that child. A failed provider is not retried for an
-unchanged clipboard sequence, avoiding repeated crashing helpers. Startup failure
-or a normally unsupported format is not a terminal provider failure. A crash or
+malformed output release only that child. For an unchanged sequence, a failed
+provider gets at most two recovery attempts on later conversion requests: the
+first after 2 seconds, the second after another 10 seconds following a failed
+retry. There is no background capture or conversion replay. Each retry reserves
+its budget before launching a child; concurrent/nested captures are refused.
+After exhaustion, fresh clipboard data is required. A changed sequence or a fully
+validated successful capture resets the budget. Native Unicode verification is
+part of success; a clean helper frame alone cannot report recovery. An unavailable
+sequence (zero or a failed observation) refuses capture, cannot authorize readable
+empty text and cannot reset a known item's failure budget. The helper declines an
+unknown sequence before calling a foreign provider. Native-reader contention is
+a safe refusal rather than a new provider failure; an actual snapshot mismatch
+still enters recovery. Ordinary
+startup failures and unsupported-format refusals do not start a failure episode,
+but an unsuccessful reserved recovery attempt still consumes its retry. A crash or
 hang after sending a complete snapshot frame still counts as provider failure;
 valid data alone cannot authorize capture before the child exits successfully.
 The caller's STA services delayed-render messages while waiting, including when the resident
@@ -260,7 +307,16 @@ An empty managed OLE view of a nonempty native clipboard gets at most three
 read-only observations of the original sequence, 20 ms apart. Persistent absence,
 missing advertised values and unsupported formats still refuse the whole backup.
 The helper reports numeric refusal reasons without data contents; ordinary
-refusals remain retryable, while crashes and hangs retain sequence memoization.
+refusals remain retryable outside a recovery episode. Diagnostics distinguish
+helper exit codes, timeouts, refusals, verification failures, cooldown, exhausted
+retries and recovery. They record the foreground process name/PID observed at
+request time, never clipboard contents, format names or window titles. Repeated
+suppression/refusal messages are deduplicated for the current sequence/state.
+Logging failures cannot prevent child cleanup or alter the capture outcome.
+Helper input-pipe close, bounded waits, termination and disposal are isolated so
+an exception cannot skip subsequent cleanup. If exit cannot be confirmed, the
+snapshot is refused and further captures require a resident restart, even if
+clipboard data changes; recovery must not launch another potentially live helper.
 Restoring a genuinely format-free backup uses the ownership-checked native clear
 operation rather than publishing an empty OLE object. Explicit empty text is a
 real format and retains the ordinary restoration path. Neither operation can

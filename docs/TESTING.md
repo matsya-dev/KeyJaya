@@ -8,6 +8,15 @@ live trial profiles, installed settings and unmarked historical output are not
 swept. The new cleanup regressions use synthetic roots in both Windows shells,
 including junction refusal, interrupted runs and last-good-build rollback.
 
+The 30 November versioned **1.9.11** candidate passes all **44 isolated suites /
+26,999,848 assertions**, with zero failures. Strict source/data audit (2,038
+checks), documentation, 35 Python tool tests, 19 compiled-app checks, 25 setup
+transaction assertions and the 101-iteration engine budget pass. All 38 package
+files and disposable clean-install/edited-trigger-upgrade/56-file rollback
+checks pass. Production C# inputs match the live-tested development candidate
+apart from version identity. Release artifacts and limits are recorded in
+[Development verification](DEVELOPMENT_VERIFICATION.md).
+
 The 1 November versioned **1.9.10** candidate passed all **44 isolated suites /
 26,999,576 assertions**, zero failures. Compiled-app, strict source/data audit,
 C# 5, Python, pinned-source, engine-budget and disposable installer clean/upgrade/
@@ -202,15 +211,30 @@ native catch-up and perceived recovery still require authorized Word checks.
 An explicit STA caller proves that locator providers run on the dedicated MTA
 worker, with bounded waits and coalesced metadata instead of unbounded threads.
 
-`NativeKeyTests` also runs 52 clipboard-snapshot regressions. In-memory data
+`NativeKeyTests` also includes clipboard-snapshot regressions. In-memory data
 objects cover UTF-16 units, rich bytes/streams, file lists and bitmap pixels/DPI.
 Real disposable children cover exit, a stalled provider, malformed output, stale
 sequence and retry after a new clipboard sequence. Unknown CLR objects, duplicate
 formats, oversized lengths, trailing data and truncated payloads are refused.
-Late child crashes and hangs after closing a valid frame still block another
-capture of the unchanged clipboard; a new sequence allows recovery. Normal
-unsupported-format refusal and child-start failure remain retryable. These
-regressions fail against the preceding capture implementation.
+Late child crashes and hangs after closing a valid frame still enter recovery
+for the unchanged clipboard; a new sequence allows immediate capture. Injected
+monotonic clocks cover the 2-second and 10-second cooldowns, the two-retry limit,
+stale completions, overlapping requests, new-data reset and successful recovery.
+Normal unsupported-format refusal and child-start failure remain retryable
+outside a recovery episode; failed reserved retries consume their budget.
+Disposable-child contracts also cover retry after provider death, native
+verification failures that cannot claim recovery, changes during verification
+and cleanup, application-tagged diagnostics, content-free messages and logging
+callbacks that throw or overwrite thread-local failure state. These new recovery
+contracts also refuse zero/throwing sequence observations without losing a known
+failure budget, distinguish native-reader contention from a snapshot mismatch,
+and preserve retry limits when contention occurs during recovery. Cleanup models
+cover a throwing input-pipe close, failed waits/termination/disposal, and a
+shutdown that cannot be confirmed; neither fresh data nor a retry may bypass that
+shutdown block. Text-only and helper-source readers refuse unknown sequences
+before reading any clipboard data. The 16 November app-only build and focused
+run pass all 120 clipboard-snapshot assertions and the Word notes contracts;
+see [Development verification](DEVELOPMENT_VERIFICATION.md) for results and limits.
 Native text-reader models distinguish nontext data from failed reads so cycling
 evidence stays guarded. These tests do not read or change the system clipboard.
 
@@ -631,6 +655,77 @@ checked throughout. Draft and Print Layout fixtures explicitly activate their
 owned comment editor; selecting a COM range in a hidden pane alone is not a
 valid typing-focus fixture. UIA discovery is given the same bounded settling
 window used by the resident. No keys are injected.
+
+The `WordSnapshotTests` suite also includes `WordNotesTests`: synthetic native
+note discovery plans, revision-coordinate mapping, note/field marker refusals,
+and document, note/reference, pane, story, view and native-focus ownership changes.
+It covers cross-note selection refusals, clipped context, hidden trailing
+deletions, and a transaction range changed during selection verification. These cases
+do not start Word or exercise live COM editing.
+
+The opt-in `tools/test_word_notes.ps1 -AllowDesktop` runs the production native
+note adapter against a fresh Word process and disposable document. Its default
+mode compiles only. The 16 November live run passes **64 edit cases / 5,673
+checks** across Draft/Outline footnotes/endnotes, tracking off/on, editing,
+continued typing, grouped undo, prior history, formatting preservation and
+neighbor/body/view ownership refusals. The owned Word process closed; clipboard
+and installed executable stayed unchanged. This is native adapter coverage,
+without resident shortcut dispatch, physical keyboard hooks or Balarāma rendering.
+See [Development verification](DEVELOPMENT_VERIFICATION.md) for retained evidence
+and the fixture correction made before the successful run.
+
+After building an iteration containing `WordNotes`, verify all four combinations
+of Draft/Outline with footnotes/endnotes in a disposable document. Check a caret
+inside and after a word, a selected word and paragraph, letter cycling, trigger
+expansion, Unicode/Balarama and mixed fonts, Track Changes, original formatting,
+one-step undo and continued typing. Switching panes/documents or selecting a note
+separator must retire the old target; the body and neighboring notes must remain
+unchanged. Reader diagnostics alone do not establish replacement or undo behavior.
+
+The 16 November registered-shortcut run completes 32 automated conversion/undo
+cases in these four combinations: all six default conversion chords, backtick,
+and a tracked Unicode case per combination. Physical Left Ctrl taps are excluded
+at the user's request. Generated-input protection remains enabled. Software
+chords need a bounded, private UI-queue gate to avoid their key releases
+invalidating a queued request; these results do not establish hardware hook
+delivery or unrestricted ungated timing. Deadline/focus interruptions and the
+initial ungated failure remain separately recorded. The installed resident was
+temporarily replaced by the candidate with an isolated profile and restored;
+installed preferences, executable and clipboard remained unchanged. See
+[Development verification](DEVELOPMENT_VERIFICATION.md) for exact scope/evidence.
+
+The subsequent registered-release fix passes 49 deterministic contracts and
+16 live ungated cases (1,180 checks), with no private UI-queue pause. Unicode,
+Balarāma, backtick and tracked Unicode convert and undo in every Draft/Outline
+note pane; the installed app/preferences and clipboard are preserved. The
+preparation command now defaults to ungated delivery and can narrow roles;
+`-UseQueueGate` explicitly selects the historical timing control. These results
+are recorded separately from the earlier interrupted/gated runs and retain the
+physical Left Ctrl/hardware-hook coverage limit.
+
+The subsequent cancellation-fix review expands the registered-release contracts
+to 72 assertions (116 total in ShortcutSettingsTests). It covers retired versus
+replacement holds, stale release bookkeeping, incomplete native focus and
+same-frame/different-pane queue reuse. Seven focused suites pass 1,584,003
+assertions. The reviewed candidate completes all 16 ungated conversion/undo
+cases, but that session's final clipboard-sequence assertion fails (3605 to
+3610); retain its failed overall status and do not infer the writer. A separate
+four-pane Unicode/undo run passes all 252 checks with sequence 3610 unchanged.
+The keyboard harness now records sequence changes, owner HWND/PID and phase
+without reading clipboard contents; the final unchanged-sequence assertion is
+unchanged. See the latest section of DEVELOPMENT_VERIFICATION.md for evidence.
+
+The monitored follow-up completes the remaining 13 conversion/undo cases with
+1,139 checks, no clipboard mutation attempts and sequence 3620 unchanged.
+Together with the three completed cases from the interrupted session (sequence
+3615 unchanged), this covers the 16-case matrix. The monitor now samples every
+10 ms during Word calls too, records owner process/stable identity metadata and
+never reads clipboard contents. Explicit native/restore attempt diagnostics and
+the strict final sequence assertion are checked before the continuation passes.
+The old focus/user-stop reports remain failed; the original unmonitored sequence
+transition remains unattributed. Later owner identity was Codex/ChatGPT. See
+`out/word-notes-keyboard/clipboard-investigation-2026-11-16.json` for the validated
+case aggregate and the verification document for its limits.
 
 The optional physical mode waits up to ten minutes for a real Left Ctrl tap in
 its own scratch document, then pauses that Word server while the person immediately

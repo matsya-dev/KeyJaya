@@ -37,6 +37,7 @@ namespace KeyJaya
             }
 
             int passed = WordShortcutContracts.Run();
+            passed += RegisteredShortcutTests.Run();
             var defaults = new ShortcutSettings(null);
             for (int n = 0; n < 8; n++)
             {

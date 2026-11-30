@@ -98,6 +98,31 @@ namespace KeyJaya
             }
         }
 
+        static SafeEdit NoteEdit(WordSelection.NoteSnapshot snapshot, bool letter = false, bool selected = false)
+        {
+            return snapshot == null ? null : new SafeEdit(snapshot.Owner, null, snapshot.Text, null, letter, true)
+            {
+                wordNote = snapshot,
+                capturedCaret = !selected,
+                userSelection = selected,
+                CaretOffset = snapshot.Offset,
+                caretTail = snapshot.Tail
+            };
+        }
+
+        static CaretTarget NoteCaret(WordSelection.NoteSnapshot snapshot, bool letter, bool componentOnly)
+        {
+            if (snapshot == null)
+                return null;
+            if (!snapshot.Caret(letter, componentOnly))
+            {
+                snapshot.Release();
+                return null;
+            }
+
+            return new CaretTarget(snapshot.Text, snapshot.Font, snapshot.Mixed, NoteEdit(snapshot, letter));
+        }
+
         static SafeEdit InDesignEdit(InDesignSelection.Snapshot snapshot, bool letter = false, bool selected = false)
         {
             return snapshot == null ? null : new SafeEdit(snapshot.Owner, null, snapshot.Text, null, letter)
@@ -299,6 +324,15 @@ namespace KeyJaya
         }
 
         InDesignSelection.Snapshot inDesign;
+        WordSelection.NoteSnapshot wordNote;
+        internal Func<object, int, int, int, bool> NativeNoteSelection
+        {
+            get
+            {
+                return wordNote == null ? null : (Func<object, int, int, int, bool>)wordNote.BoundSelection;
+            }
+        }
+
         InDesignFindField.Snapshot findField;
         ExcelCellField.Snapshot excelCell;
         internal bool IsExcelCell
@@ -566,6 +600,10 @@ namespace KeyJaya
 
         public static CaretTarget ReadCaret(IntPtr window, bool letter, bool componentOnly = false)
         {
+            bool notePane;
+            var note = WordSelection.ReadNote(window, out notePane);
+            if (notePane)
+                return NoteCaret(note, letter, componentOnly);
             if (ExcelCellField.Focused(window))
                 return ExcelCaret(window, letter, componentOnly);
             if (InDesignFindField.Focused(window))
@@ -720,6 +758,21 @@ namespace KeyJaya
 
         public static string LetterBeforeCaret(IntPtr window)
         {
+            bool notePane;
+            var note = WordSelection.ReadNote(window, out notePane);
+            if (notePane)
+            {
+                try
+                {
+                    return note != null && note.Caret(true, false) ? note.Text : null;
+                }
+                finally
+                {
+                    if (note != null)
+                        note.Release();
+                }
+            }
+
             if (InDesignSelection.UseDocumentBridge(window))
             {
                 var value = InDesignCaret(window, true, false);
@@ -818,7 +871,7 @@ namespace KeyJaya
         {
             get
             {
-                return SingleLetter && wordLetter != null;
+                return SingleLetter && (wordNote != null || wordLetter != null);
             }
         }
 
@@ -834,10 +887,10 @@ namespace KeyJaya
         readonly bool wordSearch;
         internal bool AllowsOutput(string text)
         {
-            return !wordSearch || WordSearchField.Output(text);
+            return (wordNote == null || WordSelection.NoteText(text)) && (!wordSearch || WordSearchField.Output(text));
         }
 
-        SafeEdit(IntPtr window, TextPatternRange r, string text, TextPattern provider = null, bool singleLetter = false)
+        SafeEdit(IntPtr window, TextPatternRange r, string text, TextPattern provider = null, bool singleLetter = false, bool nativeNote = false)
         {
             SingleLetter = singleLetter;
             Window = window;
@@ -846,12 +899,23 @@ namespace KeyJaya
             pattern = provider;
             inDesignField = InDesignSelection.FieldFocused(window);
             wordSearch = WordSearchField.NativeFocused(window);
-            if (singleLetter && !wordSearch)
+            if (singleLetter && !wordSearch && !nativeNote)
                 wordLetter = WordSelection.OwnedTextAnchor.Capture(window, text);
         }
 
         public static SafeEdit InsertionAnchor(IntPtr window)
         {
+            bool notePane;
+            var note = WordSelection.ReadNote(window, out notePane);
+            if (notePane)
+            {
+                if (note != null && note.SelectionStart == note.SelectionEnd)
+                    return NoteEdit(note);
+                if (note != null)
+                    note.Release();
+                return null;
+            }
+
             if (ExcelCellField.Focused(window))
             {
                 var snap = ExcelCellField.Capture(window);
@@ -913,6 +977,20 @@ namespace KeyJaya
         public static SafeEdit ReadSelected(IntPtr window, out bool selectionPresent)
         {
             selectionPresent = false;
+            bool notePane;
+            var note = WordSelection.ReadNote(window, out notePane);
+            if (notePane)
+            {
+                // An unreadable native note must not be reported as an empty
+                // selection and then rediscovered through Word's stale body UIA.
+                selectionPresent = note == null || note.SelectionStart != note.SelectionEnd;
+                if (note != null && selectionPresent && SelectionConversion.ValidText(note.Text))
+                    return NoteEdit(note, false, true);
+                if (note != null)
+                    note.Release();
+                return null;
+            }
+
             if (ExcelCellField.Focused(window))
             {
                 var snap = ExcelCellField.Capture(window);
@@ -1025,6 +1103,8 @@ namespace KeyJaya
 
         public string ContextThroughWord()
         {
+            if (wordNote != null)
+                return wordNote.ThroughWord;
             if (excelCell != null)
                 return excelCell.Full.Substring(0, excelCell.End);
             if (findField != null)
@@ -1056,6 +1136,8 @@ namespace KeyJaya
         {
             get
             {
+                if (wordNote != null)
+                    return wordNote.Font;
                 if (inDesignField)
                     return null;
                 if (inDesign != null)
@@ -1084,6 +1166,8 @@ namespace KeyJaya
         {
             get
             {
+                if (wordNote != null)
+                    return wordNote.Mixed;
                 if (excelCell != null)
                     return false;
                 if (inDesignField)
@@ -1106,6 +1190,27 @@ namespace KeyJaya
 
         string MixedBalaramFont(FontEncoding fonts, Core core = null)
         {
+            if (wordNote != null)
+            {
+                if (expected.Length > 160 || expected.Any(char.IsWhiteSpace))
+                    return null;
+                var fontNames = wordNote.Fonts();
+                if (fontNames == null)
+                    return null;
+                var characters = expected.Select(c => c.ToString()).ToArray();
+                bool[] kept = core == null ? null : core.CompoundProtectedMask(expected);
+                string family = MixedWordFonts.BalaramFamily(expected, characters, fontNames, fonts, kept);
+                if (family != null)
+                {
+                    var decoded = new StringBuilder();
+                    for (int n = 0; n < expected.Length; n++)
+                        decoded.Append((kept == null || !kept[n]) && fonts.Resolve(fontNames[n]) == "balaram" ? EncodingMap.FromBalaram(characters[n]) : characters[n]);
+                    MixedWordUnicode = decoded.ToString();
+                }
+
+                return family;
+            }
+
             if (!WordPasteOptions.IsWord(Window) || range == null || expected.Length > 160 || expected.Any(char.IsWhiteSpace))
                 return null;
             bool[] protectedCharacters = core == null ? null : core.CompoundProtectedMask(expected);
@@ -1202,6 +1307,15 @@ namespace KeyJaya
 
                 if (settings.Mode != "auto")
                     return settings.Resolve(fonts, null, true);
+                if (wordNote != null)
+                {
+                    var names = wordNote.Fonts();
+                    if (names == null)
+                        return null;
+                    var modes = names.Select(name => fonts.Resolve(name)).Distinct().ToArray();
+                    return modes.Length == 1 ? modes[0] : null;
+                }
+
                 string mode = null, all = "";
                 var cursor = range.Clone();
                 cursor.MoveEndpointByRange(TextPatternRangeEndpoint.End, cursor, TextPatternRangeEndpoint.Start);
@@ -1237,7 +1351,9 @@ namespace KeyJaya
         {
             italics = null;
             string[] names = null;
-            if (inDesign != null)
+            if (wordNote != null)
+                names = wordNote.Fonts();
+            else if (inDesign != null)
                 names = inDesign.Fonts;
             else
                 try
@@ -1373,6 +1489,17 @@ namespace KeyJaya
 
         public static SafeEdit BehindCaret(IntPtr window, string expected, bool singleLetter = false, bool allowCase = false, bool arbitraryRange = false)
         {
+            bool notePane;
+            var note = WordSelection.ReadNote(window, out notePane, Math.Min(200000, Math.Max(321, expected == null ? 0 : expected.Length)));
+            if (notePane)
+            {
+                if (note != null && note.Behind(expected, singleLetter, allowCase, arbitraryRange))
+                    return NoteEdit(note, singleLetter);
+                if (note != null)
+                    note.Release();
+                return null;
+            }
+
             if (ExcelCellField.Focused(window))
             {
                 var snap = ExcelCellField.Capture(window);
@@ -1540,6 +1667,8 @@ namespace KeyJaya
         Func<bool> editContext;
         bool SameTarget()
         {
+            if (wordNote != null)
+                return wordNote.Current();
             return Window == Native.GetForegroundWindow() && (!wordSearch || WordSearchField.FocusedElement(Window) != null) && (excelCell != null ? excelCell.Current : inDesign != null || SameFocus());
         }
 
@@ -1553,6 +1682,8 @@ namespace KeyJaya
 
         public bool AtOwnedCaret()
         {
+            if (wordNote != null)
+                return (editContext == null || editContext()) && wordNote.SelectionStart == wordNote.SelectionEnd && wordNote.Matches(true);
             if (excelCell != null)
                 return (editContext == null || editContext()) && excelCell.Matches(true);
             if (findField != null)
@@ -1602,6 +1733,8 @@ namespace KeyJaya
 
         public bool ExactSelection()
         {
+            if (wordNote != null)
+                return (editContext == null || editContext()) && wordNote.Matches(false);
             if (excelCell != null)
                 return (editContext == null || editContext()) && excelCell.Matches(false);
             if (findField != null)
@@ -1677,6 +1810,12 @@ namespace KeyJaya
 
         public void RequestSelection()
         {
+            if (wordNote != null)
+            {
+                wordNote.Select(editContext);
+                return;
+            }
+
             if (excelCell != null)
             {
                 excelCell.Select();
@@ -1741,6 +1880,8 @@ namespace KeyJaya
 
         public bool RequestKeyboardSelection()
         {
+            if (wordNote != null)
+                return wordNote.Select(editContext);
             if (excelCell != null)
                 return excelCell.Select();
             if (findField != null)
@@ -1772,6 +1913,8 @@ namespace KeyJaya
 
         public bool RestoreCaret()
         {
+            if (wordNote != null)
+                return (editContext == null || editContext()) && wordNote.Restore(editContext);
             if (excelCell != null)
                 return excelCell.Restore();
             if (findField != null)
@@ -1901,6 +2044,23 @@ namespace KeyJaya
         // Only a verified owned selection can be collapsed for queued typing.
         public bool ResumeManual(string output, bool selected, bool typing)
         {
+            if (wordNote != null)
+            {
+                if (output == null)
+                    return userSelection ? wordNote.Matches(false) && (!typing || wordNote.Position(expected, expected.Length, null)) : wordNote.Restore();
+                var replacement = wordNote.Replacement(output);
+                if (replacement == null)
+                    return false;
+                try
+                {
+                    return selected ? (!typing ? replacement.Matches(false) : replacement.Position(output, output.Length, null)) : replacement.SelectionStart == replacement.SelectionEnd && replacement.Matches(true);
+                }
+                finally
+                {
+                    replacement.Release();
+                }
+            }
+
             if (excelCell != null)
                 return excelCell.Resume(output, selected, typing);
             Func<bool> old = editContext;
@@ -1959,6 +2119,8 @@ namespace KeyJaya
 
         public bool SameLetterLocation(SafeEdit other)
         {
+            if (wordNote != null)
+                return other != null && wordNote.SameStart(other.wordNote) && wordNote.End == other.wordNote.End;
             if (excelCell != null)
                 return other != null && excelCell.SameStart(other.excelCell) && excelCell.End == other.excelCell.End;
             if (findField != null)
@@ -1998,6 +2160,8 @@ namespace KeyJaya
 
         public string OccurrenceKey()
         {
+            if (wordNote != null)
+                return wordNote.Key;
             if (excelCell != null)
                 return excelCell.Key;
             if (findField != null)
@@ -2020,6 +2184,8 @@ namespace KeyJaya
 
         public void CaptureStableStart()
         {
+            if (wordNote != null)
+                return;
             if (excelCell != null)
                 return;
             try
@@ -2047,6 +2213,8 @@ namespace KeyJaya
 
         public bool SameStart(SafeEdit other)
         {
+            if (wordNote != null)
+                return other != null && wordNote.SameStart(other.wordNote);
             if (excelCell != null)
                 return other != null && excelCell.SameStart(other.excelCell);
             if (findField != null)
@@ -2073,6 +2241,8 @@ namespace KeyJaya
 
         public bool PositionAfterReplacement(string replacement, int desiredOffset, Func<bool> context)
         {
+            if (wordNote != null)
+                return wordNote.Position(replacement, desiredOffset, context);
             if (excelCell != null)
                 return context() && excelCell.Position(replacement, desiredOffset);
             if (findField != null)
@@ -2158,6 +2328,8 @@ namespace KeyJaya
 
         internal bool VerifyReplacementCaret(string output)
         {
+            if (wordNote != null)
+                return wordNote.Position(output, output.Length, editContext);
             try
             {
                 var owned = ReplacementAtStableStart(output);
@@ -2333,6 +2505,16 @@ namespace KeyJaya
 
         internal CaretTarget ReadReplacementCaret(string output)
         {
+            if (wordNote != null)
+            {
+                var replacement = wordNote.Replacement(output);
+                if (replacement != null && replacement.SelectionStart == replacement.SelectionEnd)
+                    return new CaretTarget(output, replacement.Font, replacement.Mixed, NoteEdit(replacement, SingleLetter));
+                if (replacement != null)
+                    replacement.Release();
+                return null;
+            }
+
             try
             {
                 // Rich paste can rebuild inline ranges without moving the real caret.
@@ -2367,6 +2549,18 @@ namespace KeyJaya
 
         public SafeEdit RetainReplacement(string output, Func<bool> context)
         {
+            if (wordNote != null)
+            {
+                if (!context())
+                    return null;
+                var replacement = wordNote.Replacement(output);
+                if (replacement != null && replacement.Select(context))
+                    return NoteEdit(replacement, false, true);
+                if (replacement != null)
+                    replacement.Release();
+                return null;
+            }
+
             for (int n = 0; n < 25; n++)
             {
                 if (!context())
@@ -2414,6 +2608,8 @@ namespace KeyJaya
         public bool Select(Func<bool> context, bool keyboardFirst = false)
         {
             editContext = context;
+            if (wordNote != null)
+                return SelectionCommit.PrepareNative(context, () => wordNote.Select(context), () => wordNote.Restore(context));
             if (excelCell != null)
                 return context() && (excelCell.Matches(false) || excelCell.Select()) && context();
             if (findField != null)
@@ -2427,6 +2623,8 @@ namespace KeyJaya
 
         public bool ReadyForPaste()
         {
+            if (wordNote != null)
+                return editContext != null && editContext() && wordNote.Matches(false) && editContext();
             if (excelCell != null)
                 return editContext != null && editContext() && excelCell.Matches(false);
             if (findField != null)

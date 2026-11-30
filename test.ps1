@@ -81,6 +81,7 @@ try {
             }
             if ($name -eq 'WordSnapshotTests') {
                 $compilerArguments += Join-Path $root 'tests/contracts/WordApplicationTests.cs'
+                $compilerArguments += Join-Path $root 'tests/contracts/WordNotesTests.cs'
                 $compilerArguments += Join-Path $root 'tests/contracts/WordCommentFocusTests.cs'
                 $compilerArguments += Join-Path $root 'tests/contracts/ModernWordSetupTests.cs'
                 $compilerArguments += Join-Path $root 'tests/integration/ModernWordSetup.cs'
@@ -106,6 +107,7 @@ try {
             }
             if ($name -eq 'ShortcutSettingsTests') {
                 $compilerArguments += Join-Path $root 'tests/contracts/WordShortcutTests.cs'
+                $compilerArguments += Join-Path $root 'tests/contracts/RegisteredShortcutTests.cs'
             }
             if ($name -eq 'BookStyleTests') {
                 $compilerArguments += Join-Path $root 'tests/contracts/ControlItalicTests.cs'

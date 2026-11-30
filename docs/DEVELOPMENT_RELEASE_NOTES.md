@@ -1,4 +1,39 @@
-# Unreleased development tooling — 8 November 2026
+# KeyJaya 1.9.11 release notes
+
+Changes since **1.9.10**, prepared on **30 November 2026**.
+Windows x64 with .NET Framework 4.8. The installer is unsigned.
+
+- Added native Word reading and conversion in footnote and endnote panes in
+  Draft and Outline views, retaining document, pane, range and focus ownership
+  checks, formatting, Track Changes and grouped undo.
+- Added bounded, request-driven clipboard-helper recovery after provider
+  failures. Sequence changes, unsupported data and unconfirmed helper shutdown
+  retain their refusal boundaries; full-format backup and temporary clipboard
+  ownership remain required. Clearer diagnostics omit clipboard contents.
+- Fixed initiating generated shortcut releases cancelling an accepted
+  asynchronous conversion. Release exceptions expire quickly and require the
+  same editor and input-hold lifetime; stale releases cannot affect a newer
+  hold, and queued input cannot be retargeted to another Word pane.
+- Added continuous clipboard metadata monitoring and explicit write-attempt
+  diagnostics for live verification. All 16 monitored note-pane conversion/undo
+  cases complete without KeyJaya clipboard writes or sequence changes. An earlier
+  unmonitored sequence change remains unattributed; it is not a confirmed
+  clipboard corruption bug or a claim of a repaired cause.
+- The installed development candidate passed the user's normal-use check.
+  Automated Left Ctrl tap delivery remains excluded; monitored software-input
+  results do not establish physical hook delivery or extended Zen stability.
+
+The versioned build passes all **44 isolated suites / 26,999,848 assertions**,
+the strict source/data audit, compiled-app checks and engine performance budget.
+All 38 packaged files, disposable clean installation, edited-trigger upgrade
+and complete rollback checks pass. No installed user profile is used by these
+release checks.
+
+Detailed development and release checks are recorded in
+[Development verification](DEVELOPMENT_VERIFICATION.md).
+The package is prepared locally; publication is a separate action.
+
+# Development tooling included in 1.9.11 — added 8 November 2026
 
 - Builds and isolated tests automatically remove their owned temporary stages,
   copied dictionaries, compiled runners and test installation/rollback copies.
@@ -8,8 +43,8 @@
   fixtures remain protected. See [Output cleanup](OUTPUT_CLEANUP.md).
 - Path, ownership, junction, active-run and last-good-build safeguards have
   isolated regressions in both Windows shells. The full 44-suite run passes.
-  Installed files/settings, production code and release identity are unchanged;
-  these tooling changes are not part of the already published 1.9.10 installer.
+  These tooling checks leave installed files/settings unchanged and were not
+  part of the already published 1.9.10 installer.
 
 # KeyJaya 1.9.10 release notes
 

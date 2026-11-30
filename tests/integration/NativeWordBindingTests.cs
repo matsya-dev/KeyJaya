@@ -461,6 +461,7 @@ namespace KeyJaya
                 Action<string, object> set = (name, value) => type.GetField(name, flags).SetValue(resident, value);
                 set("correctionInputHold", hold);
                 set("correctionHoldOwner", owner);
+                set("registeredShortcutReleases", new RegisteredShortcutReleases());
                 set("manualRetry", timer);
                 set("correctionTyping", new CorrectionTyping());
                 set("manualInputActive", true);

@@ -181,6 +181,24 @@ namespace KeyJaya
 
     public static class Native
     {
+        internal static Action<string> ClipboardTrace;
+        // Metadata only; diagnostics must never alter clipboard behavior.
+        static void ClipboardMutation(string operation)
+        {
+            if (ClipboardTrace == null)
+                return;
+            try
+            {
+                uint pid;
+                IntPtr owner = ClipboardOwner();
+                GetWindowThreadProcessId(owner, out pid);
+                ClipboardTrace("clipboard mutation attempt operation=" + operation + " sequence=" + GetClipboardSequenceNumber() + " owner-pid=" + pid);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
         public const uint OwnInput = 0x4B4A164, ReplayedInput = 0x4B4A165, OwnCorrectionInput = 0x4B4A166, DrainedInput = 0x4B4A167;
         public delegate IntPtr Hook(int code, IntPtr w, IntPtr l);
         public delegate void WinEvent(IntPtr hook, uint evt, IntPtr hwnd, int obj, int child, uint thread, uint time);
@@ -450,6 +468,7 @@ namespace KeyJaya
 
             public bool Restore(uint sequence)
             {
+                ClipboardMutation("ole-restore");
                 LastFailure = null;
                 if (original == null)
                 {
@@ -704,6 +723,7 @@ namespace KeyJaya
         public static string ClipboardWriteFailure;
         static bool WriteTemporaryClipboard(IntPtr window, string value, out uint sequence, byte[] html, uint? expected)
         {
+            ClipboardMutation("temporary-write");
             sequence = 0;
             ClipboardWriteFailure = null;
             if (!(expected.HasValue ? OpenClipboardBriefly(window) : OpenClipboard(window)))
@@ -791,6 +811,7 @@ namespace KeyJaya
 
         public static bool ClearTemporaryClipboard(IntPtr window, uint expected, out uint sequence)
         {
+            ClipboardMutation("temporary-clear");
             sequence = expected;
             if (!OpenClipboardBriefly(window))
                 return false;
@@ -834,6 +855,7 @@ namespace KeyJaya
             Input? deferred, inFlight;
             IntPtr owner;
             bool active;
+            long generation;
             readonly System.Collections.Generic.HashSet<uint> initialReleases = new System.Collections.Generic.HashSet<uint>();
             readonly System.Collections.Generic.HashSet<uint> heldModifiers = new System.Collections.Generic.HashSet<uint>();
             public bool Active
@@ -842,6 +864,17 @@ namespace KeyJaya
                 {
                     lock (gate)
                         return active;
+                }
+            }
+
+            // Retain the last identity after retirement so the final initiating
+            // key-up can pass, but never let it modify a subsequently begun hold.
+            internal long Generation
+            {
+                get
+                {
+                    lock (gate)
+                        return generation;
                 }
             }
 
@@ -926,6 +959,9 @@ namespace KeyJaya
                 {
                     if (active)
                         return false;
+                    generation = unchecked(generation + 1);
+                    if (generation == 0)
+                        generation = 1;
                     owner = window;
                     active = true;
                     queued.Clear();
@@ -943,6 +979,14 @@ namespace KeyJaya
                 lock (gate)
                     if (active)
                         initialReleases.Add(key);
+            }
+
+            // An observed WM_HOTKEY initiating release still reaches Windows;
+            // retire its bookkeeping so later physical typing remains FIFO.
+            internal bool InitialReleaseCompleted(uint key, long expectedGeneration)
+            {
+                lock (gate)
+                    return active && expectedGeneration != 0 && generation == expectedGeneration && initialReleases.Remove(key);
             }
 
             public bool HasTyping

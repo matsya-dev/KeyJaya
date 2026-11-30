@@ -10,7 +10,7 @@ namespace KeyJaya
     using System.Text;
 
     // Only the foreground Word selection is touched. No document enumeration or clipboard use.
-    public static class WordSelection
+    public static partial class WordSelection
     {
         public static Action<string> Trace;
         static void Detail(string value)
@@ -325,6 +325,21 @@ namespace KeyJaya
                 if (offset < 0 || offset > positions.Length)
                     throw new ArgumentOutOfRangeException();
                 return offset == positions.Length ? End : positions[offset];
+            }
+
+            internal int VisibleOffset(int native)
+            {
+                if (native < Start || native > End)
+                    return -1;
+                int found = Array.BinarySearch(positions, native);
+                return found >= 0 ? found : ~found;
+            }
+
+            internal int NativeEnd(int offset)
+            {
+                if (offset < 0 || offset > positions.Length)
+                    throw new ArgumentOutOfRangeException();
+                return offset == 0 ? Start : positions[offset - 1] + 1;
             }
 
             public int[][] Spans(int offset, int length)
@@ -1374,14 +1389,14 @@ namespace KeyJaya
             return true;
         }
 
-        public static bool Replace(IntPtr owner, string input, string output, Func<bool> context, out bool handled, ItalicSpan[] italics = null, bool retain = true, string balaramWordFont = null, FontSnapshot restoreFonts = null, Action<FontSnapshot> captureFonts = null, ItalicSpan[] fontSpans = null, ReplayAnchor replay = null, FontSnapshot continuationFonts = null, Action<ReplayAnchor> captureReplay = null)
+        public static bool Replace(IntPtr owner, string input, string output, Func<bool> context, out bool handled, ItalicSpan[] italics = null, bool retain = true, string balaramWordFont = null, FontSnapshot restoreFonts = null, Action<FontSnapshot> captureFonts = null, ItalicSpan[] fontSpans = null, ReplayAnchor replay = null, FontSnapshot continuationFonts = null, Action<ReplayAnchor> captureReplay = null, Func<object, int, int, int, bool> nativeSelection = null)
         {
-            return ReplaceCore(owner, input, output, context, out handled, italics, retain, balaramWordFont, restoreFonts, captureFonts, fontSpans, false, replay, continuationFonts, captureReplay);
+            return ReplaceCore(owner, input, output, context, out handled, italics, retain, balaramWordFont, restoreFonts, captureFonts, fontSpans, false, replay, continuationFonts, captureReplay, nativeSelection);
         }
 
-        public static bool ReplaceExpansion(IntPtr owner, string input, string output, Func<bool> context, out bool handled, ItalicSpan[] italics = null, bool retain = false, ReplayAnchor replay = null, Action<ReplayAnchor> captureReplay = null)
+        public static bool ReplaceExpansion(IntPtr owner, string input, string output, Func<bool> context, out bool handled, ItalicSpan[] italics = null, bool retain = false, ReplayAnchor replay = null, Action<ReplayAnchor> captureReplay = null, Func<object, int, int, int, bool> nativeSelection = null)
         {
-            return ReplaceCore(owner, input, output, context, out handled, italics, retain, null, null, null, null, true, replay, null, captureReplay);
+            return ReplaceCore(owner, input, output, context, out handled, italics, retain, null, null, null, null, true, replay, null, captureReplay, nativeSelection);
         }
 
         public static ItalicSpan[] MergeVerseSpans(string output, ItalicSpan[] input)
@@ -1411,7 +1426,7 @@ namespace KeyJaya
             return merged.ToArray();
         }
 
-        static bool ReplaceCore(IntPtr owner, string input, string output, Func<bool> context, out bool handled, ItalicSpan[] italics, bool retain, string balaramWordFont, FontSnapshot restoreFonts, Action<FontSnapshot> captureFonts, ItalicSpan[] fontSpans, bool expansion, ReplayAnchor replay, FontSnapshot continuationFonts, Action<ReplayAnchor> captureReplay)
+        static bool ReplaceCore(IntPtr owner, string input, string output, Func<bool> context, out bool handled, ItalicSpan[] italics, bool retain, string balaramWordFont, FontSnapshot restoreFonts, Action<FontSnapshot> captureFonts, ItalicSpan[] fontSpans, bool expansion, ReplayAnchor replay, FontSnapshot continuationFonts, Action<ReplayAnchor> captureReplay, Func<object, int, int, int, bool> nativeSelection)
         {
             handled = WordPasteOptions.IsWord(owner);
             if (!handled)
@@ -1465,6 +1480,8 @@ namespace KeyJaya
                     document = Get(selection, "Document");
                     int start = Convert.ToInt32(Get(selection, "Start")), end = Convert.ToInt32(Get(selection, "End"));
                     int selectedEnd = end;
+                    if (nativeSelection != null && !VerifyNoteRange(document, selectionRange, storyType, start, selectedEnd, nativeSelection))
+                        return false;
                     var selectedMap = Visible(selectionRange);
                     int ownedLength = selectedMap == null ? -1 : SelectionFormatting.WordOwnedLength(input, selectedMap.Value, selectedMap.Value.Length);
                     if (start == end || ownedLength < 0 || !context())
@@ -1519,6 +1536,8 @@ namespace KeyJaya
                     if (undo == null)
                         undo = Get(app, "UndoRecord");
                     if (Convert.ToInt32(Get(undo, "CustomRecordLevel")) != 0)
+                        return false;
+                    if (nativeSelection != null && !VerifyNoteRange(document, selectionRange, storyType, start, selectedEnd, nativeSelection))
                         return false;
                     Call(undo, "StartCustomRecord", "KeyJaya selection conversion");
                     begun = true;

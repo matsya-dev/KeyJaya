@@ -2,12 +2,104 @@
 // This partial shares the existing resident instance, synchronization gate and
 // field initializers. Closed-target COM cleanup is queued off the hook thread.
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
 namespace KeyJaya
 {
+    // WM_HOTKEY can arrive before an injected chord's releases. Only those
+    // already-initiating releases may keep the request alive; this never
+    // recognizes a shortcut or authorizes an editor write by itself.
+    internal sealed class RegisteredShortcutReleases
+    {
+        readonly object gate = new object ();
+        readonly HashSet<uint> keys = new HashSet<uint>();
+        IntPtr owner;
+        int[] focus;
+        long hold;
+        DateTime began;
+        internal static bool CompleteFocus(int[] identity)
+        {
+            return identity != null && identity.Length == 6 && (identity[0] != 0 || identity[1] != 0) && identity[2] != 0 && identity[3] != 0 && (identity[4] != 0 || identity[5] != 0);
+        }
+
+        internal static bool SameEditor(int[] captured, int[] current)
+        {
+            return CompleteFocus(captured) && CompleteFocus(current) && EditGuard.SameFocus(captured, current);
+        }
+
+        internal void Clear()
+        {
+            lock (gate)
+            {
+                keys.Clear();
+                focus = null;
+                owner = IntPtr.Zero;
+                hold = 0;
+            }
+        }
+
+        internal void Begin(IntPtr window, int[] identity, ShortcutBinding binding, DateTime now, long holdGeneration)
+        {
+            lock (gate)
+            {
+                Clear();
+                if (window == IntPtr.Zero || !CompleteFocus(identity) || holdGeneration == 0 || binding == null || binding.Tap != null || binding.Key == 0)
+                    return;
+                owner = window;
+                focus = (int[])identity.Clone();
+                began = now;
+                hold = holdGeneration;
+                keys.Add(binding.Key);
+                // WM_HOTKEY identifies modifier categories, not sides. Their
+                // async states may already be up by the time the UI handles it.
+                if ((binding.Modifiers & 2) != 0)
+                {
+                    keys.Add(0xA2);
+                    keys.Add(0xA3);
+                }
+
+                if ((binding.Modifiers & 4) != 0)
+                {
+                    keys.Add(0xA0);
+                    keys.Add(0xA1);
+                }
+
+                if ((binding.Modifiers & 1) != 0)
+                {
+                    keys.Add(0xA4);
+                    keys.Add(0xA5);
+                }
+            }
+        }
+
+        static uint Canonical(uint key, uint scan, uint flags)
+        {
+            return key == 0x11 ? ((flags & 1) == 0 ? 0xA2u : 0xA3u) : key == 0x12 ? ((flags & 1) == 0 ? 0xA4u : 0xA5u) : key == 0x10 ? (scan == 0x36 ? 0xA1u : 0xA0u) : key;
+        }
+
+        internal bool Consume(uint key, uint scan, uint flags, int message, IntPtr window, int[] identity, bool paused, DateTime now, long holdGeneration, out uint released)
+        {
+            lock (gate)
+            {
+                released = 0;
+                if (keys.Count == 0)
+                    return false;
+                uint canonical = Canonical(key, scan, flags);
+                if (paused || window != owner || holdGeneration != hold || !SameEditor(focus, identity) || now < began || now - began > TimeSpan.FromMilliseconds(600) || (message != 0x101 && message != 0x105) || (flags & 0x92) != 0x90 || !keys.Remove(canonical))
+                {
+                    Clear();
+                    return false;
+                }
+
+                released = canonical;
+                return true;
+            }
+        }
+    }
+
     // Read clipboard/OLE data on its caller's STA before taking the input gate.
     // A changed or unavailable clipboard cannot become cycling evidence.
     internal sealed class InputClipboardObservation
@@ -53,6 +145,7 @@ namespace KeyJaya
             }
 
             correctionInputHold.Take(correctionHoldOwner);
+            registeredShortcutReleases.Clear();
             if (uiThreadId != 0 && Thread.CurrentThread.ManagedThreadId != uiThreadId)
                 BeginInvoke((Action)(() => manualRetry.Stop()));
             else
@@ -76,14 +169,20 @@ namespace KeyJaya
         bool BeginManualInput(IntPtr owner, uint trigger = 0, bool released = false)
         {
             RecoverClosedInputTarget();
+            int[] currentFocus = FocusId();
             if (manualInputActive)
-                return correctionInputHold.Owns(owner);
+                return CanReuseManualInput(correctionInputHold, owner, correctionHoldFocus, currentFocus);
             if (correctionInputDraining && correctionInputHold.Owns(owner))
+            {
+                if (!CanReuseManualInput(correctionInputHold, owner, correctionHoldFocus, currentFocus))
+                    return false;
                 correctionInputDraining = false;
+            }
             else if (!correctionInputHold.Begin(owner))
                 return false;
+            registeredShortcutReleases.Clear();
             correctionHoldOwner = owner;
-            correctionHoldFocus = FocusId();
+            correctionHoldFocus = currentFocus;
             correctionHoldReady = false;
             manualInputActive = true;
             manualRetryAttempts = 0;
@@ -112,6 +211,11 @@ namespace KeyJaya
             if (DateTime.UtcNow <= diagnosticUntil)
                 Diagnostic("manual input hold armed editor=" + NativeClass(owner));
             return true;
+        }
+
+        internal static bool CanReuseManualInput(Native.CorrectionInputHold hold, IntPtr owner, int[] captured, int[] current)
+        {
+            return owner != IntPtr.Zero && hold.Owns(owner) && RegisteredShortcutReleases.SameEditor(captured, current);
         }
 
         void ManualTarget(SafeEdit edit)
@@ -324,21 +428,27 @@ namespace KeyJaya
             {
                 if (RecoverClosedInputTarget())
                     Log("pending correction target closed");
+                int[] currentFocus = FocusId();
                 if (correctionInputDraining && correctionInputHold.Owns(owner))
+                {
+                    if (!CanReuseManualInput(correctionInputHold, owner, correctionHoldFocus, currentFocus))
+                        return false;
                     correctionInputDraining = false;
+                }
                 else if (!correctionInputHold.Begin(owner))
                 {
                     Diagnostic("automatic queue unavailable same-owner=" + correctionInputHold.Owns(owner) + " pending=" + correctionInputHold.Count);
                     return false;
                 }
 
+                registeredShortcutReleases.Clear();
                 correctionInputDraining = false;
                 correctionHoldOwner = owner;
                 correctionHoldReady = correctionHoldTouched = false;
                 correctionHoldEdit = null;
                 correctionHoldOriginal = input;
                 correctionHoldOutput = null;
-                correctionHoldFocus = FocusId();
+                correctionHoldFocus = currentFocus;
             }
 
             correctionTyping.Begin(generation, owner);

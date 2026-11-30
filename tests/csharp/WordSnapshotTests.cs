@@ -314,6 +314,7 @@ namespace KeyJaya
                 throw new Exception("Repeated immediate disposal retained ownership");
             passed++;
             passed += WordApplicationTests.Run();
+            passed += WordNotesTests.Run();
             passed += WordCommentFocusTests.Run();
             passed += ModernWordSetupTests.Run();
             passed += FocusMonitorTests.Run();

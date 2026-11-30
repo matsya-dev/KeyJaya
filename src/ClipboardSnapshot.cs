@@ -15,21 +15,125 @@ namespace KeyJaya
 {
     internal sealed class ClipboardCaptureFailures
     {
+        // Request-driven only: initial failure, then at most two retries after
+        // 2 s and 10 s. Reserve attempts so reentrancy cannot spend them twice.
         readonly object gate = new object ();
+        readonly Func<long> milliseconds;
         uint sequence;
         bool failed;
-        internal bool Allows(uint current)
+        int retries;
+        long next;
+        string reported;
+        Attempt active;
+        bool cleanupBlocked;
+        internal sealed class Attempt
         {
-            lock (gate)
-                return !failed || sequence != current;
+            internal uint Sequence;
+            internal int Retry;
+            internal bool ResetBudget;
         }
 
-        internal void Record(uint current)
+        internal ClipboardCaptureFailures(Func<long> milliseconds = null)
+        {
+            var clock = Stopwatch.StartNew();
+            this.milliseconds = milliseconds ?? (() => clock.ElapsedMilliseconds);
+        }
+
+        void Reset(uint current)
+        {
+            sequence = current;
+            failed = false;
+            retries = 0;
+            next = 0;
+            reported = null;
+        }
+
+        internal Attempt Begin(uint current, out string reason, out bool report)
         {
             lock (gate)
             {
-                sequence = current;
-                failed = true;
+                reason = null;
+                report = false;
+                if (cleanupBlocked)
+                    reason = "clipboard helper shutdown unconfirmed; restart KeyJaya before retrying";
+                else if (active != null)
+                    reason = "clipboard capture already active";
+                else if (current == 0)
+                    reason = "clipboard sequence unavailable";
+                else
+                {
+                    bool reset = sequence != current && failed;
+                    if (sequence != current)
+                        Reset(current);
+                    if (failed && retries >= 2)
+                        reason = "clipboard recovery limit reached; copy fresh clipboard data to retry";
+                    else if (failed && milliseconds() < next)
+                        reason = "clipboard recovery cooldown; retry on a later request";
+                    if (reason == null)
+                    {
+                        active = new Attempt
+                        {
+                            Sequence = current,
+                            Retry = failed ? ++retries : 0,
+                            ResetBudget = reset
+                        };
+                        if (failed)
+                            reported = null;
+                        return active;
+                    }
+                }
+
+                report = reason != reported;
+                reported = reason;
+                return null;
+            }
+        }
+
+        internal string Finish(Attempt attempt, uint current, bool success, bool providerFailure, string reason, bool helperStopped = true)
+        {
+            lock (gate)
+            {
+                if (attempt == null || active != attempt)
+                    return null;
+                active = null;
+                if (!helperStopped)
+                {
+                    cleanupBlocked = true;
+                    return "clipboard helper shutdown unconfirmed; capture refused; restart KeyJaya before retrying";
+                }
+
+                // An unavailable observation proves neither success nor a new
+                // clipboard item. Keep any failure budget for the known item.
+                if (current == 0)
+                {
+                    success = false;
+                    reason = reason ?? "clipboard sequence unavailable";
+                }
+                else if (current != attempt.Sequence)
+                {
+                    Reset(current);
+                    return "capture discarded; clipboard changed; recovery budget reset";
+                }
+
+                if (success)
+                {
+                    bool recovered = failed;
+                    Reset(current);
+                    return recovered ? "clipboard capture recovered after retry " + attempt.Retry + "/2" : null;
+                }
+
+                if (providerFailure || failed)
+                {
+                    failed = true;
+                    next = milliseconds() + (retries == 0 ? 2000 : 10000);
+                    return (attempt.Retry == 0 ? "capture failed: " : "recovery retry " + attempt.Retry + "/2 failed: ") + reason + (retries >= 2 ? "; recovery limit reached; copy fresh clipboard data to retry" : "; recovery retry " + (retries + 1) + "/2 available after " + (retries == 0 ? "2" : "10") + " seconds on a later request");
+                }
+
+                // Ordinary refusals remain retryable; avoid flooding the log.
+                if (reported == reason)
+                    return null;
+                reported = reason;
+                return reason;
             }
         }
     }
@@ -50,8 +154,6 @@ namespace KeyJaya
 
         [ThreadStatic]
         internal static string LastFailure;
-        [ThreadStatic]
-        static bool failedProvider;
         static readonly ClipboardCaptureFailures failures = new ClipboardCaptureFailures();
         static int capturing;
         internal static Action<string> Trace;
@@ -61,10 +163,19 @@ namespace KeyJaya
             Sequence = sequence;
         }
 
+        internal enum Verification
+        {
+            Valid,
+            Unavailable,
+            Mismatch
+        }
+
         internal delegate bool UnicodeReader(uint sequence, int limit, out string text);
         internal static string ReadText(Func<uint> sequence, UnicodeReader read, Func<string> failure)
         {
             uint before = sequence();
+            if (before == 0)
+                throw new ExternalException("Clipboard sequence unavailable");
             string text;
             bool readable = read(before, 8 * 1024 * 1024, out text);
             if (before == sequence())
@@ -90,19 +201,15 @@ namespace KeyJaya
 
             try
             {
-                var snapshot = Capture(() => Process.Start(new ProcessStartInfo(Application.ExecutablePath, Argument) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardInput = true, RedirectStandardOutput = true }), Native.GetClipboardSequenceNumber, 1500, failures);
-                if (snapshot == null)
-                    return null;
-                string raw;
-                bool readable = Native.ClipboardUnicode(snapshot.Sequence, 8 * 1024 * 1024, out raw);
-                bool unicode = snapshot.Data.GetDataPresent(DataFormats.UnicodeText, false);
-                if ((readable ? !unicode || snapshot.Text != raw : unicode || Native.ClipboardReadFailure != "Unicode payload unavailable") || snapshot.Sequence != Native.GetClipboardSequenceNumber())
+                return Capture(() => Process.Start(new ProcessStartInfo(Application.ExecutablePath, Argument) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardInput = true, RedirectStandardOutput = true }), Native.GetClipboardSequenceNumber, 1500, failures, snapshot =>
                 {
-                    LastFailure = "native Unicode snapshot verification failed";
-                    return null;
-                }
-
-                return snapshot;
+                    string raw;
+                    bool readable = Native.ClipboardUnicode(snapshot.Sequence, 8 * 1024 * 1024, out raw);
+                    bool unicode = snapshot.Data.GetDataPresent(DataFormats.UnicodeText, false);
+                    if (!readable && Native.ClipboardReadFailure != "Unicode payload unavailable")
+                        return Verification.Unavailable;
+                    return (readable ? unicode && snapshot.Text == raw : !unicode) ? Verification.Valid : Verification.Mismatch;
+                }, Caller());
             }
             finally
             {
@@ -110,26 +217,158 @@ namespace KeyJaya
             }
         }
 
+        static string Caller()
+        {
+            try
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out pid);
+                using (var process = Process.GetProcessById((int)pid))
+                {
+                    string name = process.ProcessName;
+                    var safe = new System.Text.StringBuilder();
+                    foreach (char c in name)
+                    {
+                        if (safe.Length == 64)
+                            break;
+                        safe.Append(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-' ? c : '_');
+                    }
+
+                    return "app=" + safe + " pid=" + pid;
+                }
+            }
+            catch (Exception)
+            {
+                return "app=unavailable";
+            }
+        }
+
+        static void Report(string context, string message)
+        {
+            if (message == null)
+                return;
+            string prior = LastFailure;
+            try
+            {
+                if (Trace != null)
+                    Trace("Clipboard capture [" + context + "]: " + message);
+            }
+            catch (Exception)
+            {
+            }
+            finally
+            {
+                LastFailure = prior;
+            }
+        }
+
+        static uint ReadSequence(Func<uint> sequence)
+        {
+            try
+            {
+                return sequence();
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+        }
+
+        // Keep shutdown steps independent: closing a failed pipe must never
+        // skip termination. Unconfirmed exit blocks further helper launches.
+        internal static bool CloseHelper(Action closeInput, Func<int, bool> wait, Action kill, Action dispose)
+        {
+            try
+            {
+                closeInput();
+            }
+            catch (Exception)
+            {
+            }
+
+            bool stopped = false;
+            try
+            {
+                stopped = wait(100);
+            }
+            catch (Exception)
+            {
+            }
+
+            if (!stopped)
+            {
+                try
+                {
+                    kill();
+                }
+                catch (Exception)
+                {
+                }
+
+                try
+                {
+                    stopped = wait(250);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            try
+            {
+                dispose();
+            }
+            catch (Exception)
+            {
+            }
+
+            return stopped;
+        }
+
         // Injected children/sequence readers let tests exercise process death,
         // stalls, malformed output and clipboard replacement without OLE access.
-        internal static ClipboardSnapshot Capture(Func<Process> start, Func<uint> sequence, int timeout, ClipboardCaptureFailures failures = null)
+        internal static ClipboardSnapshot Capture(Func<Process> start, Func<uint> sequence, int timeout, ClipboardCaptureFailures failures = null, Func<ClipboardSnapshot, Verification> verify = null, string context = "app=unknown")
         {
             LastFailure = null;
-            failedProvider = false;
+            bool failedProvider = false, success = false, helperStopped = true;
+            string reason = null;
             Process child = null;
+            ClipboardSnapshot accepted = null;
             Task<ClipboardSnapshot> read = null;
-            uint before = sequence();
-            if (failures != null && !failures.Allows(before))
+            uint before = ReadSequence(sequence);
+            ClipboardCaptureFailures.Attempt attempt = null;
+            if (failures != null)
             {
-                LastFailure = "clipboard provider failed for unchanged sequence";
+                bool report;
+                attempt = failures.Begin(before, out reason, out report);
+                if (attempt == null)
+                {
+                    LastFailure = reason;
+                    if (report)
+                        Report(context, reason);
+                    return null;
+                }
+            }
+            else if (before == 0)
+            {
+                LastFailure = "clipboard sequence unavailable";
+                Report(context, LastFailure);
                 return null;
             }
 
             try
             {
+                if (attempt != null && attempt.ResetBudget)
+                    Report(context, "new clipboard data reset recovery budget");
+                if (attempt != null && attempt.Retry != 0)
+                    Report(context, "starting recovery retry " + attempt.Retry + "/2");
                 child = start();
                 if (child == null)
+                {
+                    reason = "clipboard helper could not start";
                     return null;
+                }
+
                 var input = child.StandardOutput.BaseStream;
                 read = Task.Factory.StartNew(() => Decode(input));
                 var clock = Stopwatch.StartNew();
@@ -145,7 +384,7 @@ namespace KeyJaya
                 if (!read.IsCompleted)
                 {
                     failedProvider = true;
-                    LastFailure = "clipboard helper timed out";
+                    reason = "clipboard helper timed out";
                     return null;
                 }
 
@@ -157,17 +396,35 @@ namespace KeyJaya
                     // output frame. Treat that as the same failed sequence as
                     // an earlier crash; exit 1 remains a normal refusal.
                     failedProvider = !exited || !RefusalExit(child.ExitCode);
-                    LastFailure = exited && RefusalExit(child.ExitCode) ? RefusalReason(child.ExitCode) : "clipboard helper did not exit successfully";
+                    reason = !exited ? "clipboard helper did not exit before deadline" : RefusalExit(child.ExitCode) ? RefusalReason(child.ExitCode) : "clipboard helper failed exit=" + child.ExitCode;
                     return null;
                 }
 
-                if (value == null || value.Sequence != before || sequence() != before)
+                if (value == null || value.Sequence != before || ReadSequence(sequence) != before)
                 {
-                    LastFailure = "clipboard helper unavailable or sequence changed";
+                    reason = "clipboard helper unavailable or sequence changed";
+                    failedProvider = value == null || value.Sequence != before;
                     return null;
                 }
 
-                return value;
+                Verification verification = verify == null ? Verification.Valid : verify(value);
+                if (verification != Verification.Valid)
+                {
+                    // A busy/unreadable native clipboard is a safe refusal,
+                    // not evidence that its provider crashed or lied.
+                    failedProvider = verification == Verification.Mismatch;
+                    reason = verification == Verification.Mismatch ? "native Unicode snapshot verification failed" : "native Unicode snapshot verification unavailable";
+                    return null;
+                }
+
+                if (ReadSequence(sequence) != before)
+                {
+                    reason = "clipboard changed during snapshot verification";
+                    return null;
+                }
+
+                success = true;
+                accepted = value;
             }
             catch (Exception error)
             {
@@ -180,11 +437,11 @@ namespace KeyJaya
                     failedProvider = true;
                 }
 
-                LastFailure = "clipboard helper " + error.GetBaseException().GetType().Name;
+                reason = "clipboard helper " + error.GetBaseException().GetType().Name;
                 try
                 {
                     if (child != null && child.HasExited)
-                        LastFailure = RefusalExit(child.ExitCode) || child.ExitCode == 2 ? RefusalReason(child.ExitCode) : LastFailure + " exit=" + child.ExitCode;
+                        reason = RefusalExit(child.ExitCode) || child.ExitCode == 2 ? RefusalReason(child.ExitCode) : reason + " exit=" + child.ExitCode;
                 }
                 catch (Exception)
                 {
@@ -194,43 +451,36 @@ namespace KeyJaya
             }
             finally
             {
-                if (failures != null && failedProvider && before == sequence())
-                {
-                    failures.Record(before);
-                    try
-                    {
-                        if (Trace != null)
-                            Trace("Clipboard capture helper unavailable; clipboard unchanged: " + LastFailure);
-                    }
-                    catch (Exception)
-                    {
-                    }
-                }
-
                 if (child != null)
-                {
-                    try
-                    {
-                        child.StandardInput.Close();
-                        if (!child.WaitForExit(100))
-                        {
-                            child.Kill();
-                            child.WaitForExit(250);
-                        }
-                    }
-                    catch (Exception)
-                    {
-                    }
-
-                    child.Dispose();
-                }
-
+                    helperStopped = CloseHelper(() => child.StandardInput.Close(), child.WaitForExit, child.Kill, child.Dispose);
                 if (read != null)
                     read.ContinueWith(task =>
                     {
                         var ignored = task.Exception;
                     }, TaskContinuationOptions.OnlyOnFaulted);
+                uint current = ReadSequence(sequence);
+                if (success && current != before)
+                {
+                    accepted = null;
+                    success = false;
+                    reason = current == 0 ? "clipboard sequence unavailable" : "clipboard changed during snapshot verification";
+                }
+
+                if (!helperStopped)
+                {
+                    accepted = null;
+                    success = false;
+                    reason = "clipboard helper shutdown unconfirmed; restart KeyJaya before retrying";
+                }
+
+                LastFailure = success ? null : reason;
+                if (failures != null)
+                    Report(context, failures.Finish(attempt, current, success, failedProvider, reason, helperStopped));
+                else if (!success)
+                    Report(context, reason);
             }
+
+            return accepted;
         }
 
         internal sealed class Refused : Exception
@@ -244,7 +494,7 @@ namespace KeyJaya
 
         static bool RefusalExit(int code)
         {
-            return code == 1 || code >= 3 && code <= 8;
+            return code == 1 || code >= 3 && code <= 9;
         }
 
         static string RefusalReason(int code)
@@ -265,6 +515,8 @@ namespace KeyJaya
                     return "clipboard provider read failed";
                 case 7:
                     return "clipboard format unavailable or unsupported";
+                case 9:
+                    return "clipboard sequence unavailable";
                 default:
                     return "clipboard snapshot encoding failed";
             }
@@ -272,6 +524,8 @@ namespace KeyJaya
 
         internal static DataObject ReadSource(Func<IDataObject> getSource, Func<uint> sequence, uint expected, Func<bool> empty, Func<string, bool> emptyAdvertisement, Action<int> wait)
         {
+            if (expected == 0)
+                throw new Refused(9);
             IDataObject source = null;
             string[] formats = null;
             for (int attempt = 0; attempt < 3; attempt++)

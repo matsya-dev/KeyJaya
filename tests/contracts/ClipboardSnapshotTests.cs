@@ -37,6 +37,8 @@ namespace KeyJaya
                 return 1;
             if (mode == "empty-view")
                 return 3;
+            if (mode == "sequence-unavailable")
+                return 9;
             if (mode == "stall")
             {
                 Thread.Sleep(15000);
@@ -93,9 +95,188 @@ namespace KeyJaya
             Check(rejected, "malformed data is not a clipboard backup");
         }
 
+        static void RecoveryPolicy()
+        {
+            long now = 0;
+            var policy = new ClipboardCaptureFailures(() => now);
+            string reason;
+            bool report;
+            var first = policy.Begin(41, out reason, out report);
+            Check(first != null && first.Retry == 0, "first capture is immediate");
+            Check(policy.Begin(42, out reason, out report) == null && report, "even a new sequence cannot overlap an active capture");
+            policy.Finish(first, 41, false, true, "provider crash");
+            Check(policy.Begin(41, out reason, out report) == null && report && reason.Contains("cooldown"), "provider crash starts a reported cooldown");
+            Check(policy.Begin(41, out reason, out report) == null && !report, "repeated cooldown diagnostics are suppressed");
+            now = 1999;
+            Check(policy.Begin(41, out reason, out report) == null, "first retry cannot start early");
+            now = 2000;
+            var retry = policy.Begin(41, out reason, out report);
+            Check(retry != null && retry.Retry == 1, "first recovery request becomes eligible after two seconds");
+            Check(policy.Finish(first, 41, true, false, null) == null, "stale completion cannot reset a reserved retry");
+            // A normal refusal/startup failure during recovery still consumes
+            // that reserved retry; it cannot create unlimited helper launches.
+            policy.Finish(retry, 41, false, false, "ordinary refusal");
+            now = 11999;
+            Check(policy.Begin(41, out reason, out report) == null, "second retry waits ten seconds after failed retry");
+            now = 12000;
+            retry = policy.Begin(41, out reason, out report);
+            Check(retry != null && retry.Retry == 2, "second recovery attempt is bounded");
+            policy.Finish(retry, 41, false, true, "timeout");
+            now = 999999;
+            Check(policy.Begin(41, out reason, out report) == null && report && reason.Contains("limit"), "time alone cannot bypass the recovery limit");
+            Check(policy.Begin(41, out reason, out report) == null && !report, "limit diagnostics are not repeated on every key press");
+            var fresh = policy.Begin(42, out reason, out report);
+            Check(fresh != null && fresh.Retry == 0 && fresh.ResetBudget, "fresh clipboard data resets the budget");
+            policy.Finish(fresh, 42, false, true, "crash");
+            now += 2000;
+            retry = policy.Begin(42, out reason, out report);
+            Check(policy.Finish(retry, 42, true, false, null).Contains("recovered"), "validated recovery is reported");
+            fresh = policy.Begin(42, out reason, out report);
+            Check(fresh != null && fresh.Retry == 0, "successful recovery removes the cooldown");
+            policy.Finish(fresh, 42, false, false, "unsupported");
+            fresh = policy.Begin(42, out reason, out report);
+            Check(fresh != null, "ordinary initial refusal remains retryable");
+            Check(policy.Finish(fresh, 42, false, false, "unsupported") == null, "repeated ordinary refusal logs are deduplicated");
+            fresh = policy.Begin(42, out reason, out report);
+            policy.Finish(fresh, 43, false, true, "old provider crash");
+            fresh = policy.Begin(43, out reason, out report);
+            Check(fresh != null && fresh.Retry == 0, "failure of old clipboard data never poisons its replacement");
+            policy.Finish(fresh, 43, true, false, null);
+            first = policy.Begin(43, out reason, out report);
+            policy.Finish(first, 0, false, true, "provider crash");
+            Check(policy.Begin(0, out reason, out report) == null && reason.Contains("sequence unavailable"), "unknown sequence cannot authorize a capture");
+            Check(policy.Begin(43, out reason, out report) == null && reason.Contains("cooldown"), "unknown sequence cannot reset the previous provider failure");
+            now += 2000;
+            retry = policy.Begin(43, out reason, out report);
+            Check(retry != null && retry.Retry == 1, "known data keeps its recovery budget after an unknown observation");
+            Check(policy.Finish(retry, 0, true, false, null) != null, "unknown sequence cannot report a successful recovery");
+            now += 10000;
+            retry = policy.Begin(43, out reason, out report);
+            Check(retry != null && retry.Retry == 2, "unknown sequence during recovery still consumes the reserved retry");
+            policy.Finish(retry, 43, true, false, null);
+            first = policy.Begin(43, out reason, out report);
+            policy.Finish(first, 44, false, true, "timeout", false);
+            Check(policy.Begin(43, out reason, out report) == null && reason.Contains("shutdown unconfirmed"), "unconfirmed helper shutdown blocks another launch");
+            Check(policy.Begin(44, out reason, out report) == null && reason.Contains("restart"), "fresh clipboard data cannot bypass an unconfirmed live helper");
+        }
+
+        static void CleanupContracts()
+        {
+            bool killed = false, disposed = false;
+            var waits = new System.Collections.Generic.List<int>();
+            bool stopped = ClipboardSnapshot.CloseHelper(() =>
+            {
+                throw new IOException("closed pipe");
+            }, milliseconds =>
+            {
+                waits.Add(milliseconds);
+                return killed;
+            }, () => killed = true, () => disposed = true);
+            Check(stopped && killed && disposed && waits.SequenceEqual(new[] { 100, 250 }), "closing a broken input pipe cannot skip owned-helper termination or disposal");
+            killed = disposed = false;
+            waits.Clear();
+            stopped = ClipboardSnapshot.CloseHelper(() =>
+            {
+            }, milliseconds =>
+            {
+                waits.Add(milliseconds);
+                throw new IOException("wait failed");
+            }, () =>
+            {
+                killed = true;
+                throw new IOException("kill failed");
+            }, () =>
+            {
+                disposed = true;
+                throw new IOException("dispose failed");
+            });
+            Check(!stopped && killed && disposed && waits.SequenceEqual(new[] { 100, 250 }), "shutdown exceptions cannot masquerade as confirmed exit or skip later cleanup steps");
+            killed = false;
+            Check(ClipboardSnapshot.CloseHelper(() =>
+            {
+            }, milliseconds => true, () => killed = true, () =>
+            {
+            }) && !killed, "an exited owned helper is never killed again");
+        }
+
+        static void UnavailableContracts()
+        {
+            long now = 0;
+            var policy = new ClipboardCaptureFailures(() => now);
+            int attempts = 0;
+            Func<Process> start = () =>
+            {
+                attempts++;
+                return Start("good");
+            };
+            Check(ClipboardSnapshot.Capture(start, () => 0u, 2500, policy) == null && attempts == 0, "unknown initial sequence never launches a helper");
+            Check(ClipboardSnapshot.Capture(start, () =>
+            {
+                throw new IOException("unavailable sequence");
+            }, 2500, policy) == null && attempts == 0, "sequence reader exceptions fail closed without launching a helper");
+            Check(ClipboardSnapshot.Capture(start, () => 41u, 2500, policy, value => ClipboardSnapshot.Verification.Unavailable) == null, "temporary native-reader unavailability cannot authorize capture");
+            Check(ClipboardSnapshot.LastFailure == "native Unicode snapshot verification unavailable", "busy native verification is diagnosed separately from a provider mismatch");
+            Check(ClipboardSnapshot.Capture(start, () => 41u, 2500, policy) != null && attempts == 2, "busy native verification does not quarantine healthy clipboard data");
+            int reads = 0;
+            Check(ClipboardSnapshot.Capture(start, () => ++reads >= 4 ? 0u : 41u, 2500, policy) == null, "unknown final sequence cannot return a previously validated snapshot");
+            Check(ClipboardSnapshot.LastFailure == "clipboard sequence unavailable", "unknown final sequence is diagnosed without claiming a clipboard replacement");
+            Check(ClipboardSnapshot.Capture(start, () => 41u, 2500, policy) != null, "unknown final observation releases its reservation without inventing a new sequence");
+            reads = 0;
+            Check(ClipboardSnapshot.Capture(() => Start("exit"), () =>
+            {
+                if (++reads > 1)
+                    throw new IOException("lost sequence after provider death");
+                return 41u;
+            }, 2500, policy) == null, "sequence-reader failure during cleanup cannot escape or strand the reservation");
+            int before = attempts;
+            Check(ClipboardSnapshot.Capture(start, () => 41u, 2500, policy) == null && attempts == before, "unknown cleanup observation retains the failed-provider cooldown");
+            now = 2000;
+            Check(ClipboardSnapshot.Capture(start, () => 41u, 2500, policy, value => ClipboardSnapshot.Verification.Unavailable) == null, "busy native verification still refuses a reserved recovery attempt");
+            before = attempts;
+            Check(ClipboardSnapshot.Capture(start, () => 41u, 2500, policy) == null && attempts == before, "busy recovery cannot reset the existing provider-failure cooldown");
+            now = 12000;
+            Check(ClipboardSnapshot.Capture(start, () => 41u, 2500, policy) != null, "a later fully validated retry can recover after temporary native contention");
+            bool read = false, rejected = false;
+            try
+            {
+                ClipboardSnapshot.ReadText(() => 0u, delegate (uint sequence, int limit, out string text)
+                {
+                    read = true;
+                    text = "";
+                    return true;
+                }, () => null);
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                rejected = true;
+            }
+
+            Check(rejected && !read, "an unknown sequence cannot become readable empty text for clipboard cycling");
+            rejected = false;
+            try
+            {
+                ClipboardSnapshot.ReadSource(() =>
+                {
+                    read = true;
+                    return Sample();
+                }, () => 0u, 0u, () => true, format => false, milliseconds =>
+                {
+                });
+            }
+            catch (ClipboardSnapshot.Refused error)
+            {
+                rejected = error.Code == 9;
+            }
+
+            Check(rejected && !read, "helper refuses an unknown sequence before invoking any clipboard provider");
+        }
+
         public static int Run()
         {
             checks = 0;
+            RecoveryPolicy();
+            CleanupContracts();
+            UnavailableContracts();
             uint textSequence = 41;
             string textFailure = null;
             ClipboardSnapshot.UnicodeReader textReader = delegate (uint seq, int bound, out string text)
@@ -309,7 +490,8 @@ namespace KeyJaya
                     Check(clock.ElapsedMilliseconds < 1500, "provider hang has a bounded deadline");
             }
 
-            var failures = new ClipboardCaptureFailures();
+            long failureTime = 0;
+            var failures = new ClipboardCaptureFailures(() => failureTime);
             int attempts = 0;
             Func<string, Process> attempt = mode =>
             {
@@ -324,8 +506,11 @@ namespace KeyJaya
                     throw new InvalidOperationException("diagnostic sink failed");
                 };
                 Check(ClipboardSnapshot.Capture(() => attempt("exit"), () => 41u, 2500, failures) == null, "provider death is contained even if diagnostics fail");
+                Check(ClipboardSnapshot.LastFailure.Contains("23"), "abnormal helper exit code remains available when diagnostics fail");
                 Check(ClipboardSnapshot.Capture(() => attempt("good"), () => 41u, 2500, failures) == null && attempts == 1, "unchanged bad clipboard does not create a loop of crashing helpers");
-                Check(ClipboardSnapshot.Capture(() => attempt("wrong"), () => 42u, 2500, failures) != null && attempts == 2, "new clipboard data permits capture again without restarting the caller");
+                failureTime = 2000;
+                Check(ClipboardSnapshot.Capture(() => attempt("good"), () => 41u, 2500, failures) != null && attempts == 2, "an eligible request can recover from provider death even when diagnostics fail");
+                Check(ClipboardSnapshot.Capture(() => attempt("wrong"), () => 42u, 2500, failures) != null && attempts == 3, "new clipboard data permits capture again without restarting the caller");
             }
             finally
             {
@@ -343,7 +528,7 @@ namespace KeyJaya
 
             )
             {
-                var lateFailures = new ClipboardCaptureFailures();
+                var lateFailures = new ClipboardCaptureFailures(() => 0L);
                 int lateAttempts = 0, latePid = 0;
                 Func<Process> lateStart = () =>
                 {
@@ -364,12 +549,57 @@ namespace KeyJaya
             var emptyViewFailures = new ClipboardCaptureFailures();
             Check(ClipboardSnapshot.Capture(() => Start("empty-view"), () => 41u, 2500, emptyViewFailures) == null && ClipboardSnapshot.LastFailure == "clipboard helper could not see the nonempty clipboard", "empty-view refusal is diagnosed without exposing contents");
             Check(ClipboardSnapshot.Capture(() => Start("good"), () => 41u, 2500, emptyViewFailures) != null, "normal coded refusal does not poison later captures of the same sequence");
+            var unknownFailures = new ClipboardCaptureFailures(() => 0L);
+            Check(ClipboardSnapshot.Capture(() => Start("sequence-unavailable"), () => 41u, 2500, unknownFailures) == null && ClipboardSnapshot.LastFailure == "clipboard sequence unavailable", "helper's unavailable-sequence refusal is diagnosed as a safe refusal");
+            Check(ClipboardSnapshot.Capture(() => Start("good"), () => 41u, 2500, unknownFailures) != null, "helper's unavailable sequence does not quarantine a known clipboard item");
             var startFailures = new ClipboardCaptureFailures();
             Check(ClipboardSnapshot.Capture(() =>
             {
                 throw new IOException("fixture startup failure");
             }, () => 41u, 2500, startFailures) == null, "child startup failure is contained");
             Check(ClipboardSnapshot.Capture(() => Start("good"), () => 41u, 2500, startFailures) != null, "startup failure does not poison retries for the current sequence");
+            long now = 0;
+            var recovery = new ClipboardCaptureFailures(() => now);
+            int recoveryAttempts = 0;
+            Func<Process> recoveryStart = () =>
+            {
+                recoveryAttempts++;
+                return Start("good");
+            };
+            var messages = new System.Collections.Generic.List<string>();
+            priorTrace = ClipboardSnapshot.Trace;
+            try
+            {
+                ClipboardSnapshot.Trace = message =>
+                {
+                    messages.Add(message);
+                    ClipboardSnapshot.LastFailure = "nested diagnostic changed thread state";
+                };
+                Check(ClipboardSnapshot.Capture(recoveryStart, () => 41u, 2500, recovery, value => ClipboardSnapshot.Verification.Mismatch, "app=fixture") == null, "native verification refusal never returns an unprotected snapshot");
+                Check(ClipboardSnapshot.LastFailure == "native Unicode snapshot verification failed", "verification failure has a specific diagnostic");
+                now = 2000;
+                Check(ClipboardSnapshot.Capture(recoveryStart, () => 41u, 2500, recovery, value => ClipboardSnapshot.Verification.Mismatch, "app=fixture") == null && recoveryAttempts == 2, "failed verification consumes a recovery retry");
+                Check(!messages.Any(message => message.Contains("recovered")), "a clean child frame alone cannot claim recovery");
+                Check(ClipboardSnapshot.Capture(recoveryStart, () => 41u, 2500, recovery) == null && recoveryAttempts == 2, "verification failure preserves the cooldown");
+                now = 12000;
+                Check(ClipboardSnapshot.Capture(recoveryStart, () => 41u, 2500, recovery, value => ClipboardSnapshot.Verification.Valid, "app=fixture") != null, "second recovery may succeed after complete validation");
+                Check(messages.Any(message => message.Contains("app=fixture") && message.Contains("recovered after retry 2/2")), "recovery diagnostic identifies the requesting application and attempt");
+                Check(messages.All(message => !message.Contains("कṛṣṇa") && !message.Contains("snapshot-bytes")), "diagnostics contain no captured text or format names");
+                uint current = 41;
+                Check(ClipboardSnapshot.Capture(recoveryStart, () => current, 2500, recovery, value =>
+                {
+                    current = 42;
+                    return ClipboardSnapshot.Verification.Valid;
+                }) == null, "clipboard replacement during verification cannot authorize capture");
+                Check(ClipboardSnapshot.Capture(() => Start("wrong"), () => 42u, 2500, recovery) != null, "changed clipboard during verification receives a fresh budget");
+                int sequenceReads = 0;
+                Check(ClipboardSnapshot.Capture(recoveryStart, () => ++sequenceReads >= 4 ? 42u : 41u, 2500, recovery, value => ClipboardSnapshot.Verification.Valid) == null, "last sequence check after helper cleanup can still discard a stale snapshot");
+            }
+            finally
+            {
+                ClipboardSnapshot.Trace = priorTrace;
+            }
+
             Console.WriteLine("Clipboard snapshot isolation: " + checks + " assertions; exact typed copies, invalid data, child death, timeout and changed sequence; no system clipboard.");
             return checks;
         }

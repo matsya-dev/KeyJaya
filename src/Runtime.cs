@@ -67,6 +67,7 @@ namespace KeyJaya
         SafeEdit correctionHoldEdit;
         readonly CorrectionTyping correctionTyping = new CorrectionTyping();
         readonly DelimiterReplay delimiterReplay = new DelimiterReplay();
+        readonly RegisteredShortcutReleases registeredShortcutReleases = new RegisteredShortcutReleases();
         readonly WordPasteContext wordPasteContext = new WordPasteContext();
         EncodingSettings encodingSettings;
         FormattingSettings formattingSettings;
@@ -130,6 +131,7 @@ namespace KeyJaya
             if (diagnostic)
             {
                 diagnosticUntil = DateTime.UtcNow.AddMinutes(15);
+                Native.ClipboardTrace = Diagnostic;
                 SafeEdit.Trace = Diagnostic;
                 EmbeddedWebViewFocus.Trace = Diagnostic;
                 WordSelection.Trace = Diagnostic;
@@ -228,6 +230,7 @@ namespace KeyJaya
                 if (keyHook == IntPtr.Zero || mouseHook == IntPtr.Zero)
                     throw new InvalidOperationException("Keyboard/mouse hook could not be registered");
                 Log("ready " + Version.Current);
+                Diagnostic("clipboard mutation diagnostics active");
             }
             catch
             {
@@ -268,13 +271,28 @@ namespace KeyJaya
             RegisterShortcuts(shortcutSettings);
         }
 
-        void DispatchShortcut(string mode, bool literal = false)
+        void DispatchShortcut(string mode, bool literal = false, ShortcutBinding registered = null)
         {
             if (IsReferenceWindow(Native.GetForegroundWindow()))
                 return;
             IntPtr inputOwner = WordPasteOptions.Owner(Native.GetForegroundWindow());
-            if (!manualInputActive && !BeginManualInput(inputOwner))
-                return;
+            lock (sync)
+            {
+                registeredShortcutReleases.Clear();
+                if (state.Paused || closing)
+                    return;
+                if (registered != null && (busy || correctionInputHold.Active && !RecoverClosedInputTarget()))
+                {
+                    Diagnostic("registered shortcut refused while input is unsettled");
+                    return;
+                }
+
+                if (!BeginManualInput(inputOwner))
+                    return;
+                if (registered != null && registered.Key != 0 && !busy && correctionInputHold.Owns(inputOwner))
+                    registeredShortcutReleases.Begin(inputOwner, correctionHoldFocus, registered, DateTime.UtcNow, correctionInputHold.Generation);
+            }
+
             try
             {
                 if (mode == "word")
@@ -382,7 +400,11 @@ namespace KeyJaya
             {
                 int id = m.WParam.ToInt32();
                 if (id >= 1 && id <= 8)
-                    DispatchShortcut(ShortcutSettings.Roles[id - 1]);
+                {
+                    string role = ShortcutSettings.Roles[id - 1];
+                    DispatchShortcut(role, false, shortcutSettings[role]);
+                }
+
                 return;
             }
 
@@ -430,6 +452,7 @@ namespace KeyJaya
 
         void ResetInput(bool preserveControl = false)
         {
+            registeredShortcutReleases.Clear();
             correctionTyping.Clear();
             ClearWordUndoFonts();
             selectedCtrlMode = null;
@@ -716,7 +739,19 @@ namespace KeyJaya
                 {
                     if (!delimiterReplay.Consume(k.vk, k.scan, k.flags, w.ToInt32(), state.Generation, Native.GetForegroundWindow(), DateTime.UtcNow))
                     {
-                        ResetInput();
+                        uint released;
+                        long holdGeneration = correctionInputHold.Generation;
+                        if (registeredShortcutReleases.Consume(k.vk, k.scan, k.flags, w.ToInt32(), WordPasteOptions.Owner(Native.GetForegroundWindow()), FocusId(), state.Paused, DateTime.UtcNow, holdGeneration, out released))
+                        {
+                            correctionInputHold.InitialReleaseCompleted(released, holdGeneration);
+                            Diagnostic("registered shortcut initiating release preserved");
+                        }
+                        else
+                        {
+                            if (busy || manualInputActive)
+                                Diagnostic("generated input invalidated pending conversion");
+                            ResetInput();
+                        }
                     }
                 }
 
@@ -1474,7 +1509,7 @@ namespace KeyJaya
                     ItalicSpan[] wordItalics = restoringOrigin ? null : formattingSettings.Italicize ? core.ControlItalics(cycleInput, next, mode, true, stylingContext) : null;
                     bool wordHandled;
                     Action<WordSelection.ReplayAnchor> captureReplay = manualInputActive ? (Action<WordSelection.ReplayAnchor>)(anchor => manualWordAnchor = anchor) : null;
-                    inserted = scriptureExpansion ? WordSelection.ReplaceExpansion(owner, target.Text, next, wordContext, out wordHandled, formattingSettings.Italicize ? core.CtrlItalics(cycleInput, next, mode) : null, retainWordSelection, manualInputActive ? manualWordAnchor : null, captureReplay) : WordSelection.Replace(owner, target.Text, next, wordContext, out wordHandled, wordItalics, retainWordSelection, restoringOrigin ? null : edit.BalaramWordFont, restoringOrigin ? originalFonts : null, !repeat && !shortExpansion ? (Action<WordSelection.FontSnapshot>)(snapshot =>
+                    inserted = scriptureExpansion ? WordSelection.ReplaceExpansion(owner, target.Text, next, wordContext, out wordHandled, formattingSettings.Italicize ? core.CtrlItalics(cycleInput, next, mode) : null, retainWordSelection, manualInputActive ? manualWordAnchor : null, captureReplay, edit.NativeNoteSelection) : WordSelection.Replace(owner, target.Text, next, wordContext, out wordHandled, wordItalics, retainWordSelection, restoringOrigin ? null : edit.BalaramWordFont, restoringOrigin ? originalFonts : null, !repeat && !shortExpansion ? (Action<WordSelection.FontSnapshot>)(snapshot =>
                     {
                         lock (sync)
                         {
@@ -1489,7 +1524,7 @@ namespace KeyJaya
                             fontExpiry.Stop();
                             fontExpiry.Start();
                         }));
-                    }) : null, restoringOrigin ? null : core.CompoundFontSpans(target.Text, next, mode), manualInputActive ? manualWordAnchor : null, repeat ? originalFonts : null, captureReplay);
+                    }) : null, restoringOrigin ? null : core.CompoundFontSpans(target.Text, next, mode), manualInputActive ? manualWordAnchor : null, repeat ? originalFonts : null, captureReplay, edit.NativeNoteSelection);
                     if (!wordHandled)
                         inserted = ReplaceRichCaret(edit, next, mode, wordContext, null, !shortExpansion, restoringOrigin, retainWordSelection);
                     if (!inserted)
@@ -1747,7 +1782,7 @@ namespace KeyJaya
                     else
                     {
                         bool handled;
-                        inserted = WordSelection.Replace(owner, edit.Expected, output, context, out handled, null, false);
+                        inserted = WordSelection.Replace(owner, edit.Expected, output, context, out handled, null, false, nativeSelection: edit.NativeNoteSelection);
                         if (!handled)
                             inserted = SelectionConversion.CanCommit(context, edit.ExactSelection) && Native.TypeText(output);
                     }
@@ -2235,7 +2270,7 @@ namespace KeyJaya
                             if (fonts == null)
                                 return;
                             bool handled;
-                            replaced = WordSelection.Replace(owner, output, original, context, out handled, null, false, null, fonts, null, null, manualInputActive ? manualWordAnchor : null);
+                            replaced = WordSelection.Replace(owner, output, original, context, out handled, null, false, null, fonts, null, null, manualInputActive ? manualWordAnchor : null, nativeSelection: edit.NativeNoteSelection);
                         }
                         else
                             replaced = ReplaceRichCaret(edit, original, originalMode ?? "unicode", context, null, true, true, false, wordAnchor);
@@ -2348,7 +2383,11 @@ namespace KeyJaya
                     {
                         uint cleared;
                         return Native.ClearTemporaryClipboard(window, temporary, out cleared);
-                    }, payload => Clipboard.SetDataObject(payload, true));
+                    }, payload =>
+                    {
+                        Detail("mutation attempt operation=full-format-restore");
+                        Clipboard.SetDataObject(payload, true);
+                    });
                     if (!restored)
                         return false;
                     Native.ReleaseTemporaryClipboard(window, temporary);
@@ -2570,7 +2609,7 @@ namespace KeyJaya
                             bool wordHandled;
                             bool scriptureExpansion = cycleWord && Core.IsScriptureReference(semanticInput) && output != input;
                             Action<WordSelection.ReplayAnchor> captureReplay = manualInputActive ? (Action<WordSelection.ReplayAnchor>)(anchor => manualWordAnchor = anchor) : null;
-                            bool wordReplaced = scriptureExpansion ? WordSelection.ReplaceExpansion(owner, input, output, context, out wordHandled, italicSpans, true, manualInputActive ? manualWordAnchor : null, captureReplay) : WordSelection.Replace(owner, input, output, context, out wordHandled, italicSpans, true, mode == "balaram" ? edit.BalaramWordFont : null, null, null, core.CompoundFontSpans(input, output, mode), manualInputActive ? manualWordAnchor : null, null, captureReplay);
+                            bool wordReplaced = scriptureExpansion ? WordSelection.ReplaceExpansion(owner, input, output, context, out wordHandled, italicSpans, true, manualInputActive ? manualWordAnchor : null, captureReplay, edit.NativeNoteSelection) : WordSelection.Replace(owner, input, output, context, out wordHandled, italicSpans, true, mode == "balaram" ? edit.BalaramWordFont : null, null, null, core.CompoundFontSpans(input, output, mode), manualInputActive ? manualWordAnchor : null, null, captureReplay, edit.NativeNoteSelection);
                             if (wordReplaced)
                             {
                                 Diagnostic("Word selection committed");
@@ -3132,9 +3171,9 @@ namespace KeyJaya
             return data;
         }
 
-        bool ReplaceWord(bool expansion, IntPtr owner, string input, string output, Func<bool> context, out bool handled, ItalicSpan[] italics, bool retain)
+        bool ReplaceWord(bool expansion, IntPtr owner, string input, string output, Func<bool> context, out bool handled, ItalicSpan[] italics, bool retain, SafeEdit edit)
         {
-            return expansion ? WordSelection.ReplaceExpansion(owner, input, output, context, out handled, italics, retain, manualInputActive ? manualWordAnchor : null) : WordSelection.Replace(owner, input, output, context, out handled, italics, retain, null, null, null, null, manualInputActive ? manualWordAnchor : null);
+            return expansion ? WordSelection.ReplaceExpansion(owner, input, output, context, out handled, italics, retain, manualInputActive ? manualWordAnchor : null, nativeSelection: edit.NativeNoteSelection) : WordSelection.Replace(owner, input, output, context, out handled, italics, retain, null, null, null, null, manualInputActive ? manualWordAnchor : null, nativeSelection: edit.NativeNoteSelection);
         }
 
         bool Insert(string value, SafeEdit edit = null, string conversionMode = null, string trigger = null)
@@ -3187,7 +3226,7 @@ namespace KeyJaya
                     {
                         lock (sync)
                             return state.Generation == stamp && !state.Paused && edit.Window == Native.GetForegroundWindow() && EditGuard.SameFocus(field, FocusId());
-                    }, out handled, formattingSettings.Italicize ? (trigger == null ? core.ItalicWords(value, conversionMode) : core.TriggerItalics(trigger, value, conversionMode)) : null, false);
+                    }, out handled, formattingSettings.Italicize ? (trigger == null ? core.ItalicWords(value, conversionMode) : core.TriggerItalics(trigger, value, conversionMode)) : null, false, edit);
                     return committed;
                 }
 

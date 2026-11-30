@@ -1,3 +1,372 @@
+# Version 1.9.11 package finalized — 30 November 2026
+
+Following the user's normal-use confirmation and instruction to finalize this
+iteration, version identity is synchronized across VERSION, Core, assembly/file
+versions and both manifests. The accepted source baseline is refreshed for the
+reviewed production changes, including WordNotes.cs; runtime data is unchanged.
+All 50 C# inputs recorded by the live-tested candidate's build match after
+reversing only the new Core/assembly version strings and normalizing line ends.
+There are no further functional changes in this versioned build.
+
+The full versioned run passes **44 suites / 26,999,848 assertions**, zero failures.
+Strict audit passes **2,038 checks**, documentation passes 93 links and four
+image headers, all 35 Python developer-tool tests pass, 18 changed C# files pass
+format/C# 5 checks, and the compiled-app probe passes 19 checks. The setup
+retirement/post-swap rollback contracts pass 25 assertions. The conversion-engine
+budget passes with 101 iterations.
+
+The unsigned installer verifies all **38 packaged files**. Disposable clean
+installation, same-version upgrade preserving an edited trigger file, and exact
+rollback of all 56 fixture files pass. These checks start no resident and leave
+live startup registration and user profiles untouched. No claim is made here
+of a new desktop keyboard or physical Left Ctrl pass for the version-labeled
+binary; the functional live coverage and its limits remain recorded below.
+
+Artifacts are in `out/release-v1.9.11`: the setup executable, standalone release
+notes, verification summary, source-equivalence record and SHA256SUMS.txt.
+Installer SHA-256:
+`0BED34F1124BCE66833F7D04787F3CD0ED39BC838E85284630EE854E492959B5`.
+Compiled resident SHA-256:
+`0FE5F7787E7C02450057B7F989B29571EEE4B271965617BC10AD4C7E3A7DF005`.
+
+Evidence: `out/reports/build/bdaf6397ea944c8488f7ac4481827edf`,
+`out/reports/tests/efc2b7727636438880e934f30d19d798`,
+`out/reports/app-probe/49823bb516964f14b59214860b2e6708`,
+`out/reports/setup/47b0ead105c24be2a53722184d57f0b9`,
+`out/reports/benchmarks/d961fa0e68504ecda2dc5397aa3e3373`, and
+`out/reports/package/e7886589039849bba654888af703568f`.
+The installed resident file still has the earlier tested candidate hash
+`1CBC64C7CB0725E83AFCAD96CDA27D71FC53E99132D2DA4A597CDA0AE17A7C21`.
+This preparation performs no installation, commit, tag, push or publication.
+
+# Tested candidate installed locally — 16 November 2026
+
+After explicit user authorization, the exact monitored candidate was installed
+in the existing `%APPDATA%/KeyJaya` directory and started normally. SHA-256:
+`1CBC64C7CB0725E83AFCAD96CDA27D71FC53E99132D2DA4A597CDA0AE17A7C21`.
+The original executable was
+`0B354C443661FCEC7D12293C07B9FB268E64F09F9426362C5FD8A1290503588C`.
+No application rebuild or installer migration was performed: support files
+matched the tested app tree, so only the resident and uninstaller executables
+were replaced from that build, after graceful resident/helper shutdown.
+
+All **22 config/state files** match their original byte fingerprints after
+startup, including custom triggers, shortcuts, preferences and learned spelling
+state. Startup registry values, uninstall registration and existing launch
+shortcuts are unchanged. The installed resident (57904 at verification) is a
+normal invocation, with no private profile or diagnostic argument. Its owned
+Word focus helper (42364) reports ready; the resident window answers a bounded
+responsiveness check, and no shortcut registration failure was logged.
+The compiled candidate also passes 19 final repository build-probe checks.
+
+Backup executables, configuration/state, before/after fingerprints and the
+installation receipt are retained under
+`out/deployments/a40bed78f27f4879bb6c7516cfdba7e8`.
+Build-probe evidence: `out/reports/app-probe/5f88c82db35a4452828d2536a933d351`.
+An earlier deployment attempt stopped before file replacement and restored the
+old resident; its failed receipt remains under
+`out/deployments/0f8fc556e4d747c38513a149ff2ad015`. Its one staged candidate file
+was removed only after exact path/hash verification. No user settings were
+overwritten, and no forced process termination was used.
+
+The historical live runners below froze the original installed hash for their
+temporary-resident tests. They intentionally refuse the newly installed hash;
+do not reuse those baseline checks as verification of the current installation.
+Normal-workflow Word/Zen use and physical Left Ctrl checks remain user coverage.
+
+# Monitored clipboard-sequence investigation — 16 November 2026
+
+The remaining **13 ungated monitored conversion/undo cases pass / 1,139 checks**.
+Together with the three completed cases before the earlier focus interruption,
+the reviewed candidate completes all **16 unique cases**: Unicode, Balarāma,
+backtick and tracked Unicode in Draft/Outline footnotes/endnotes. The first
+three-case session retains its failed overall focus status; its 270 checks are
+not relabeled a complete-session pass. A separate continuation was stopped by
+the user before any keys and retains its failed setup report.
+
+Clipboard monitoring now runs independently every 10 ms, including while the
+Word oracle is busy. It records sequence/owner/process metadata, phase and a
+stability check without reading clipboard data. Diagnostic builds also log entry
+to native temporary write/clear, OLE restore and full-format restore paths.
+The continuation explicitly verifies the diagnostics marker, zero mutation
+attempts, monitor health and unchanged clipboard sequence before passing.
+The original strict sequence assertion remains unchanged.
+
+The completed sessions record **zero KeyJaya clipboard mutation attempts** and
+no observed sequence or owner transitions: **3615 to 3615** for the first three
+cases, **3620 to 3620** for the remaining thirteen. Clipboard owner PID 5912 is
+`ChatGPT.exe` (the Codex desktop app), verified against process metadata; it
+predates these tests. Original sequence 3610 was also owned by that PID in the
+earlier four-pane retest. This is evidence consistent with an external change.
+It cannot retroactively identify the writer of the original **3605 to 3610**
+transition, which had no transition-time owner logging. No KeyJaya clipboard
+mutation bug is reproduced or confirmed. Do not describe the historical failure
+as conclusively attributed or repaired. The only runtime additions for this
+investigation are diagnostic metadata; edit and clipboard protections are intact.
+
+App-only build and five focused suites pass (NativeKeyTests,
+ShortcutSettingsTests, CorrectionRaceTests, SelectionTests, WordSnapshotTests;
+**1,520,309 assertions**, including the 120 clipboard contracts).
+Candidate SHA-256:
+`1CBC64C7CB0725E83AFCAD96CDA27D71FC53E99132D2DA4A597CDA0AE17A7C21`.
+Evidence: `out/reports/build/4400287c42b64663988fc1e093213bf1`,
+`out/reports/tests/a223f85f0311445aae689828d05e542e`,
+`out/word-notes-keyboard/e694bc0257a14cfd84030ffe6a3c9a5a` (three cases then focus
+interruption), `out/word-notes-keyboard/0a65607a3c6c4a90b58d1f0cc64954bc` (user
+stop before keys), `out/word-notes-keyboard/f075261816094c70918365572b058dfd`
+(thirteen-case pass), and the validated aggregate
+`out/word-notes-keyboard/clipboard-investigation-2026-11-16.json`.
+The last owned Word process (58504) and private resident closed; the ordinary
+installed resident resumed (7196 at verification). Installed executable,
+configuration and state fingerprints remain unchanged. No installation or
+preference copy-back occurred. Physical Left Ctrl taps remain excluded.
+
+# Shortcut cancellation ownership review — 16 November 2026
+
+Review found three related ownership gaps in the release exception and hold
+reuse. A release observation had no hold lifetime identity, so it could remove
+initial-release bookkeeping from a newer hold in the same window. Native focus
+arrays were accepted by length even when required HWND/PID/thread fields were
+zero. Dispatch could skip manual-hold validation when a hold was already active,
+and reuse checked the Word frame without checking its focused pane.
+
+The release observation now carries the hold's nonzero lifetime serial; consuming
+it and retiring initial-release bookkeeping both require that serial. The last
+serial survives hold retirement for its own late key-up, and changes on every
+new hold. Complete native identity is required for release ownership. Manual and
+automatic queue reuse require the same complete native editor identity, and a
+new registered request is refused while conversion/held input is unsettled.
+New transactions and closed-target recovery clear old observations. No release
+exception grants edit, selection, clipboard-write or clipboard-restore authority.
+
+App-only build passes. Seven suites pass **1,584,003 assertions**, including
+**72 registered-release contracts**: ShortcutSettingsTests (116),
+CorrectionRaceTests (103,519), SingleLetterTests (15,799), ReplayTests (47,895),
+WordSnapshotTests (1,617), NativeKeyTests (816,776, including 120 clipboard
+assertions) and SelectionTests (598,281). NativeWordBindingTests also compiles.
+The clipboard paths retain sequence, temporary-owner/token and exact-selection
+checks; this review adds no clipboard writes or restoration exceptions.
+
+The reviewed candidate completes **16 ungated conversion/undo cases** across
+all four Draft/Outline footnote/endnote combinations: Unicode, Balarāma,
+backtick and tracked Unicode. Every case restores original fonts/revisions and
+preserves the body and neighboring notes. However, the session fails overall
+at its final clipboard-sequence check: **3605 to 3610** (1,131 checks reached).
+Logs show native Word commits and no clipboard fallback, but do not identify
+the writer; this failed report is retained without attributing the change.
+The harness now records sequence transitions with owner HWND/PID, UTC and phase,
+without reading clipboard contents or relaxing its final assertion. A fresh
+four-pane Unicode/undo retest passes **252 checks**, with clipboard sequence
+**3610 unchanged** throughout. Both sessions use `queue_gate_ms=0`; no scheduling
+gate or direct conversion/undo dispatch is used. Physical Left Ctrl taps remain
+excluded at the user's request; hardware hook delivery is not established.
+
+Evidence: `out/reports/build/68ed4ceb6c854a509a9f280f29aac083`,
+`out/reports/tests/996ec95badcd4d6e981f11e2e92bc4d1`,
+`out/reports/tests/8190267dc8fd4212b423650084c94088`,
+`out/native-word/ef158101ece5474dab3e73b1ee05e351`,
+`out/word-notes-keyboard/413ccdd22ebc4738b390a9d8b266744c` (overall failed), and
+`out/word-notes-keyboard/c3153134494d4c51bf13ad6d80667c26` (passed).
+The candidate SHA-256 is
+`1A00789C8670D35C80652C0DBEA1E1AC23DBB449C028F0EE0E7AA26ADC65CAE1`.
+Private candidates and their owned Word processes (61768 and 52900) closed;
+the ordinary installed resident was restored (5824 at verification).
+Installed executable/configuration/state fingerprints remain unchanged.
+No installation, startup change or preference copy-back occurred.
+
+# Ungated registered-shortcut cancellation fix — 16 November 2026
+
+The retained ungated cancellation exposed a real race in registered-shortcut
+handling. `WM_HOTKEY` could start asynchronous Word discovery on key-down;
+the foreign-generated input branch then called `ResetInput` for that chord's
+own key-up events. The generation changed and discovery safely declined the now
+stale request. It was not a clipboard-helper or native-note ownership failure.
+Ordinary physical releases do not follow that generated-input branch; no
+hardware-key cancellation is established by this finding.
+
+The resident now records a bounded initiating-release observation only after
+accepting a registered shortcut. Matching generated releases of its configured
+trigger/modifiers preserve the request for up to 600 ms while native owner/focus
+stay identical. They still reach Windows and retire initial-release bookkeeping
+so later physical input remains FIFO. The observation never accepts a key-down,
+starts a shortcut or grants edit permission. Unrelated keys/modifiers, duplicate
+releases, changed focus/window, pause, expiry and lower-integrity injection still
+cancel normally. Existing delimiter-replay handling remains first, and every
+ordinary input reset clears the observation. Physical hook dispatch, Ctrl taps,
+editor ownership, generation verification and clipboard protection stay intact.
+
+App-only build passes with no compiler warnings/errors. Seven compiled suites
+pass **1,583,980 assertions**, including **49 new registered-release contracts**:
+ShortcutSettingsTests (93), CorrectionRaceTests (103,519), SingleLetterTests
+(15,799), ReplayTests (47,895), WordSnapshotTests (1,617), NativeKeyTests (816,776,
+including 120 clipboard assertions), and SelectionTests (598,281).
+
+The rebuilt candidate then passes **16 ungated live conversion/undo cases /
+1,180 checks** in one bounded private session. Unicode, the originally failing
+Balarāma chord, backtick and tracked Unicode each pass in all four Draft/Outline
+footnote/endnote combinations. The same Computer Use key delivery is used, with
+`queue_gate_ms=0`: no UI-thread pause, scheduling gate, key-flag rewriting or
+direct conversion/undo dispatch. Diagnostics record 11 preserved initiating
+releases. Each Ctrl+Z restores original text, fonts and note revision state;
+independent XML verifies body and neighboring notes throughout. Physical Left
+Ctrl taps remain excluded at the user's request. This targeted live retest does
+not claim a new hardware-hook pass or repeat all six output modes live; all six
+registered conversion bindings are covered by the deterministic contracts.
+
+Evidence: `out/reports/build/b34186b3bb544ee68009ad2c32b4162c`,
+`out/reports/tests/018b35c9441948e19af15d8ea83973a9`,
+`out/reports/tests/57ec01dffc4b4c4798d0b63fded70b3e`, and
+`out/word-notes-keyboard/76f3973a99164cb2adb66eb9a577adf4`.
+The candidate SHA-256 is
+`F0F99FEAA9FC5E40239504908D503828F00F91D240B3D5F746DA7981F90D4678`.
+The private resident and owned Word process (62352) closed; the normal installed
+resident was restored (43200 at verification). Installed configuration/state
+fingerprints and executable SHA-256 remain unchanged, and clipboard sequence
+3590 stayed constant. No installation or startup/preference copy-back occurred.
+The keyboard preparation tool now freezes the candidate hash from the actual
+build and defaults to ungated delivery; the old queue gate remains explicit
+opt-in for historical comparisons. The earlier limited results below remain
+historical evidence and are not relabeled as ungated passes.
+
+# Registered Word note shortcuts and undo — 16 November 2026
+
+After the user authorized keyboard checks and excluded physical Left Ctrl taps,
+**32 automated conversion-and-Ctrl+Z cases completed successfully** across Draft
+footnotes/endnotes and Outline footnotes/endnotes. Each combination covers the
+six default conversion chords (`Ctrl+.`, `Ctrl+,`, `Ctrl+/`, `Ctrl+\\`, `Ctrl+[`,
+`Ctrl+]`), backtick at a letter caret, and one extra Unicode conversion with
+Track Changes on. The six conversion chords operate on an explicitly selected
+word. Each keyboard undo restores exact original text, all original note fonts
+and revision state; the independent XML oracle verifies unchanged body and
+neighboring notes. Windows receives the key combinations through Computer Use;
+the host never posts a conversion/undo/WM_HOTKEY dispatch message itself.
+
+These are **controlled software-input results**, not an unrestricted hardware
+keyboard or hook-delivery pass. The first ungated attempt passed Unicode and undo
+but left Balarāma text unchanged. The unchanged runtime discards generated keys
+and invalidates its input generation on their releases, which can cancel an
+already queued registered-hotkey request. The logs are consistent with that
+timing conflict. The successful checks therefore hold only the private
+candidate's UI queue for five seconds around conversion-key delivery, using an
+independent automatic resumer. Its hook thread and Word remain running, generated
+key flags remain intact, and no production filter or code was changed. The
+resumer also releases the gate if thread startup fails. Ctrl+Z is delivered
+without this gate. Physical Left Ctrl taps were not attempted, as requested;
+human-operated keyboard hooks and ordinary ungated timing remain unverified.
+
+The matrix completed across three fresh bounded sessions: **22 + 8 + 2** unique
+cases, with no duplicate completion counted. The first session stopped at its
+twelve-minute limit just before a pending backtick result; the second stopped
+when another foreground window appeared during fixture preparation. Raw reports
+retain their failure/guard-stop status; the later sessions cover only remaining
+cases. The host now distinguishes expired verification from a conversion error
+and refuses to arm another key with less than 25 seconds remaining. It never
+extends a resident's fifteen-minute diagnostic window or reclaims a lost editor
+to retry a conversion.
+
+Evidence is under `out/word-notes-keyboard`:
+
+- `verification-2026-11-16.json`: 32-case coverage and preservation summary.
+- `422db555fac644cb92cadc00cd05fa9d`: first 22 completions and deadline stop.
+- `a326dab2fdc54bf9a2e03660c1634eb1`: next eight completions and focus stop.
+- `735664cc64554db88ad61791d18d20d8`: final two completions, clean exit.
+- `c24321cbd339402f8cb61225958b5666`: retained ungated attempt and diagnostic log.
+
+Each session gracefully closed the verified installed resident, ran the same
+reviewed app-only candidate with fresh default test data/preferences, then
+restored the installed executable. Installed configuration/state fingerprints
+and executable hash match their pre-test values; clipboard sequence 3590 stayed
+unchanged. All four owned Word processes closed, all private candidate residents
+exited, and the normal installed executable is running again (PID 6720 at final
+verification). An unrelated Word process was left untouched. No installation,
+startup registration change or preference copy-back was performed. Runtime
+source and candidate executable remain unchanged from the app-only build below.
+
+`tools/prepare_word_notes_keyboard.ps1` compiles the opt-in host and creates only
+a private test profile. The host requires `--keyboard-desktop`, the exact
+original resident PID/executable, recorded executable hashes and a fresh scratch
+path; an optional first-case index supports remaining-case sessions. Only a
+single resident may run at once, and failure cleanup restores the original.
+
+# Live Word notes editing and undo — 16 November 2026
+
+After explicit live-test approval, all **64 edit cases / 5,673 checks** pass in
+one freshly created, exclusively owned Word process and disposable document.
+The four combinations are Draft footnotes, Draft endnotes, Outline footnotes and
+Outline endnotes. Each runs eight cases with Track Changes off and on: caret at
+word end, caret inside a word, selected word, selected paragraph, single letter,
+expansion, Balarāma output and mixed-font replacement.
+
+Every case exercises production `SafeEdit` native-note discovery and ownership,
+`WordSelection` replacement and continuation, continued native typing, separate
+typing undo, one conversion undo restoring original text/fonts/revision state,
+and another undo proving earlier history survives. Independent exported Word XML
+verifies exact note output, the body, all neighboring notes and note-number
+spacers. Prefix/suffix formatting and mixed character fonts are checked. Each
+view/story combination also refuses the captured target after switching to a
+neighboring note, the body pane or a different view, with no text changes.
+
+This is an isolated native adapter run with declared input/output, not a test of
+resident shortcut dispatch, mode selection, physical keyboard hooks or rendering
+of the Balarāma font. No resident was switched or restarted, no installer was
+built, and no existing document was read or edited. Runtime source hashes match
+the app-only build below. The owned Word process closed; clipboard sequence
+3590 remained unchanged. The installed executable retains the hash recorded
+below. No production changes were needed during the live checks.
+
+Evidence: `out/word-notes-live/e60a28da73fb4a1296dff676fdb6d429/scratch`, including
+`results.json`, `verification.json`, `verified-source-inputs.json`, native trace
+and the initial disposable DOCX. Earlier fixture-only failures are retained in
+separate run folders: the restricted launch was denied before Word opened, then
+the initial XML expectation omitted Word's generated note-number space. Those
+attempts stopped before replacement; the corrected oracle checks that spacer
+explicitly instead of treating it as user text. The font oracle maps visible
+characters to native positions so tracked deletions cannot shift its checks.
+
+`tools/test_word_notes.ps1` compiles without starting Word by default; the
+explicit `-AllowDesktop` switch runs this matrix. Its private helper requires
+`--desktop` and a fresh scratch path under `out/word-notes-live`. No clipboard
+operations, OS keyboard injection or application installation are used.
+
+# Word notes and clipboard recovery — 16 November 2026
+
+The authorized app-only build succeeds with the native Draft/Outline footnote
+and endnote reading path and bounded clipboard-helper recovery. Both application
+and uninstaller compiler logs are empty, with no warnings or errors. No installer
+was built and no installation, resident restart or live editor test was performed.
+
+Eight compiled automated suites pass **1,583,993 assertions**, zero failures:
+
+| Suite | Passed assertions |
+| --- | ---: |
+| WordSnapshotTests, including WordNotesTests | 1,617 |
+| NativeKeyTests, including 120 clipboard-snapshot assertions | 816,776 |
+| SelectionTests | 598,281 |
+| ReplayTests | 47,895 |
+| CorrectionRaceTests | 103,519 |
+| SingleLetterTests | 15,799 |
+| WordRangeTests | 28 |
+| SelectionAnchorTests | 78 |
+
+The suites compile with C# 5. Clipboard recovery contracts use private helper
+processes and injected sequence/clock/provider/cleanup operations; they neither
+read nor replace the system clipboard. Word notes contracts use synthetic native
+objects. Live pane replacement, formatting, Track Changes and undo were checked
+separately after this build; see the later live result above and [Testing](TESTING.md).
+The full 44-suite matrix was not rerun. Development audit passes 1,951 checks;
+documentation validation passes 89 local links and four image headers.
+
+Retained evidence is under `out/reports/build/f9b87438bd3a47369fe0dadc2a021360`,
+`out/reports/tests/31950334da3a4455923d75dafbe446bd` (focused pair), and
+`out/reports/tests/417ce1212e6f46a1a88d9d6ee1044e9d` (six related suites).
+Owned build/test scratch was removed successfully after evidence was retained.
+The development executable is `out/app/engine/keyjaya-app.exe`, SHA-256
+`3B0BE2379A4FCA64791A36F2A320D090812A839B969B4D4608192300F6C86199`.
+The installed executable hash remains
+`0B354C443661FCEC7D12293C07B9FB268E64F09F9426362C5FD8A1290503588C`,
+matching the pre-build observation. The release version and accepted source
+baseline remain unchanged.
+
 # Automatic scratch cleanup — 8 November 2026
 
 Development tooling now owns its scratch directories, verifies ownership and

@@ -234,6 +234,7 @@ namespace KeyJaya
 
                         set("correctionInputHold", hold);
                         set("correctionTyping", typing);
+                        set("registeredShortcutReleases", new RegisteredShortcutReleases());
                         set("manualRetry", timer);
                         set("correctionHoldOwner", oldOwner);
                         set("logPath", System.IO.Path.Combine(root, "logs", "closed-target-test.log"));

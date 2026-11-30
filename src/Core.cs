@@ -12,7 +12,7 @@ namespace KeyJaya
 {
     public static class Version
     {
-        public const string Current = "1.9.10";
+        public const string Current = "1.9.11";
     }
 
     public static class EncodingMap

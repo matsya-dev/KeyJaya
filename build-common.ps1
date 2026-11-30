@@ -50,6 +50,7 @@ $runtimeNames = @(
     'InputHookThread'
     'WordNativeTiming'
     'WordSelection'
+    'WordNotes'
     'SafeEdit'
     'Runtime'
     'ResidentInput'
