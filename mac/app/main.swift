@@ -1,0 +1,1957 @@
+// KeyJaya for Mac — menu bar app.
+//
+// The Mac side only handles keyboard input and text replacement. Every spelling decision
+// comes from KeyJaya's original C# engine (by Matsya Dāsa, github.com/matsya-dev/KeyJaya),
+// which runs as a helper process (Resources/engine/keyjaya-engine) and answers over a pipe.
+//
+// What it does (keys can be changed from the की menu):
+//   • Word key (default: tap Left Control) → convert the word before the caret (Krishna → Kṛṣṇa),
+//     tap again to cycle spellings; abbreviations (SP), verse references (BG18.66) and numbers (24)
+//     work the same way. With text selected, converts the selection.
+//   • Letter key (default: backtick `) → add/cycle a diacritic on the letter just typed (a → ā).
+//   • Backspace right after a conversion restores the original text.
+//   • Encoding: Unicode/IAST (kṛṣṇa), Balarama legacy fonts (kåñëa) or plain ASCII (krsna).
+//   • Auto-italicize conversions (on by default): KeyJaya's BBT/BVT style rules decide which
+//     terms become italic or stay roman; the Mac side only applies that styling in the editor.
+//
+// How it finds the word: it remembers what you just typed (in memory only). If it can't know
+// (you clicked somewhere first), it selects the previous word with ⌥⇧← and copies it, then
+// puts your clipboard back.
+
+import Cocoa
+import ApplicationServices
+import ServiceManagement
+
+let appVersion = "0.3.0"
+/// Tag stamped on every key event we post, so our own event tap ignores them.
+let syntheticMarker: Int64 = 0x4B4A_4D41
+
+// MARK: - Logging (never logs typed text)
+
+enum Log {
+    static let url: URL = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("KeyJaya.log")
+    }()
+    private static let queue = DispatchQueue(label: "keyjaya.log")
+
+    static func write(_ message: String) {
+        let line = "\(Date()) \(message)\n"
+        queue.async {
+            guard let data = line.data(using: .utf8) else { return }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+                try? handle.close()
+            } else {
+                try? data.write(to: url)
+            }
+        }
+    }
+}
+
+func onMain<T>(_ work: () -> T) -> T {
+    Thread.isMainThread ? work() : DispatchQueue.main.sync(execute: work)
+}
+
+// MARK: - Engine folder (~/Library/Application Support/KeyJaya)
+
+enum EngineRoot {
+    static let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/KeyJaya")
+    static var triggersFile: URL { url.appendingPathComponent("config/short-triggers.yml") }
+
+    /// The engine expects root/data, root/assets and root/config. Data and assets live
+    /// read-only inside the app; config is the user's editable copy.
+    static func prepare() -> URL? {
+        let fm = FileManager.default
+        guard let resources = Bundle.main.resourceURL else { return nil }
+        let config = url.appendingPathComponent("config")
+        do {
+            try fm.createDirectory(at: config, withIntermediateDirectories: true)
+            for name in ["data", "assets"] {
+                let link = url.appendingPathComponent(name)
+                try? fm.removeItem(at: link)
+                try fm.createSymbolicLink(at: link, withDestinationURL: resources.appendingPathComponent(name))
+            }
+            let defaults = resources.appendingPathComponent("defaults")
+            for name in try fm.contentsOfDirectory(atPath: defaults.path) where name != "README.md" {
+                let target = config.appendingPathComponent(name)
+                if !fm.fileExists(atPath: target.path) {
+                    try fm.copyItem(at: defaults.appendingPathComponent(name), to: target)
+                }
+            }
+            if !fm.fileExists(atPath: triggersFile.path) {
+                try fm.copyItem(at: resources.appendingPathComponent("assets/short-trigger-defaults.yml"), to: triggersFile)
+            }
+            return url
+        } catch {
+            Log.write("engine folder setup failed: \(error)")
+            return nil
+        }
+    }
+}
+
+// MARK: - Engine helper process
+
+/// Talks to keyjaya-engine. All calls except start/restart must run on `queue`.
+final class Engine {
+    let queue: DispatchQueue
+    private var process: Process?
+    private var input: FileHandle?
+    private var output: FileHandle?
+    private var pending = Data()
+    private(set) var ready = false
+    var onStatus: ((String) -> Void)?
+
+    init(queue: DispatchQueue) { self.queue = queue }
+
+    func start() { queue.async { self.launch() } }
+    func restart() { queue.async { self.stop(); self.launch() } }
+
+    func stop() {
+        ready = false
+        try? input?.close()
+        if let p = process, p.isRunning { p.terminate() }
+        process = nil
+        input = nil
+        output = nil
+    }
+
+    private func report(_ status: String) {
+        Log.write(status)
+        onStatus?(status)
+    }
+
+    private func launch() {
+        report("Engine: loading dictionaries…")
+        guard let root = EngineRoot.prepare(), let resources = Bundle.main.resourceURL else {
+            report("Engine: setup failed (see ~/Library/Logs/KeyJaya.log)")
+            return
+        }
+        let p = Process()
+        p.executableURL = resources.appendingPathComponent("engine/keyjaya-engine")
+        p.arguments = [root.path]
+        let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
+        p.standardInput = inPipe
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil; return }
+            if let text = String(data: data, encoding: .utf8) {
+                Log.write("engine: " + text.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        p.terminationHandler = { [weak self] proc in
+            Log.write("engine exited with status \(proc.terminationStatus)")
+            self?.queue.async {
+                guard let self = self, self.process === proc else { return }
+                self.ready = false
+                self.report("Engine: stopped — choose Reload Engine")
+            }
+        }
+        do {
+            try p.run()
+        } catch {
+            report("Engine: could not start")
+            Log.write("engine launch error: \(error)")
+            return
+        }
+        process = p
+        input = inPipe.fileHandleForWriting
+        output = outPipe.fileHandleForReading
+        pending = Data()
+        // The engine loads its dictionaries before answering, so this waits until it's ready.
+        if exchange(["ping"]) as? [String] == ["pong"] {
+            ready = true
+            report("Engine: ready")
+        } else {
+            report("Engine: failed to load (see ~/Library/Logs/KeyJaya.log)")
+        }
+    }
+
+    /// Returns the engine's answer, or [] if it has nothing (or isn't ready).
+    func request(_ fields: [String]) -> [String] {
+        guard ready else { return [] }
+        return exchange(fields) as? [String] ?? []
+    }
+
+    /// For requests answered with a JSON object ("word", "passage").
+    func requestObject(_ fields: [String]) -> [String: Any]? {
+        guard ready else { return nil }
+        return exchange(fields) as? [String: Any]
+    }
+
+    private func exchange(_ fields: [String]) -> Any? {
+        guard let handle = input else { return nil }
+        let line = fields.map(Engine.escape).joined(separator: "\t") + "\n"
+        do { try handle.write(contentsOf: Data(line.utf8)) } catch { return nil }
+        guard let reply = readLine(), let data = reply.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    private func readLine() -> String? {
+        while true {
+            if let newline = pending.firstIndex(of: 0x0A) {
+                let line = pending[pending.startIndex..<newline]
+                pending = Data(pending[pending.index(after: newline)...])
+                return String(data: line, encoding: .utf8)
+            }
+            // availableData returns as soon as any bytes arrive (read(upToCount:) waits for the full count).
+            guard let handle = output, case let chunk = handle.availableData, !chunk.isEmpty else {
+                return nil
+            }
+            pending.append(chunk)
+        }
+    }
+
+    static func escape(_ text: String) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\\": out += "\\\\"
+            case "\n", "\r": out += "\\n"
+            case "\t": out += "\\t"
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Posting keys
+
+enum Keys {
+    static let source = CGEventSource(stateID: .privateState)
+    static let delete: CGKeyCode = 51, returnKey: CGKeyCode = 36, left: CGKeyCode = 123, right: CGKeyCode = 124
+    static let c: CGKeyCode = 8, v: CGKeyCode = 9, i: CGKeyCode = 34
+
+    private static func post(_ event: CGEvent) {
+        event.setIntegerValueField(.eventSourceUserData, value: syntheticMarker)
+        event.post(tap: .cghidEventTap)
+    }
+
+    static func press(_ code: CGKeyCode, flags: CGEventFlags = []) {
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return }
+        down.flags = flags
+        up.flags = flags
+        post(down)
+        post(up)
+        usleep(4000)
+    }
+
+    static func backspace(_ count: Int) {
+        guard count > 0 else { return }
+        for _ in 0..<count { press(delete) }
+    }
+
+    /// Types text as Unicode, in small chunks; newlines become Return.
+    static func type(_ text: String) {
+        var chunk: [UniChar] = []
+        func flush() {
+            guard !chunk.isEmpty,
+                  let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
+                chunk.removeAll()
+                return
+            }
+            down.flags = []
+            up.flags = []
+            chunk.withUnsafeBufferPointer { buffer in
+                down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            }
+            post(down)
+            post(up)
+            usleep(4000)
+            chunk.removeAll()
+        }
+        for character in text {
+            if character == "\n" || character == "\r\n" || character == "\r" {
+                flush()
+                press(returnKey)
+                continue
+            }
+            let units = Array(String(character).utf16)
+            if chunk.count + units.count > 16 { flush() }
+            chunk.append(contentsOf: units)
+        }
+        flush()
+    }
+}
+
+// MARK: - Clipboard (only used when the typed history isn't enough)
+
+enum Clipboard {
+    static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+
+    static var changeCount: Int { onMain { NSPasteboard.general.changeCount } }
+
+    static func snapshot() -> [NSPasteboardItem] {
+        onMain {
+            (NSPasteboard.general.pasteboardItems ?? []).map { item in
+                let copy = NSPasteboardItem()
+                for type in item.types {
+                    if let data = item.data(forType: type) { copy.setData(data, forType: type) }
+                }
+                return copy
+            }
+        }
+    }
+
+    static func restore(_ items: [NSPasteboardItem]) {
+        onMain {
+            let board = NSPasteboard.general
+            board.clearContents()
+            if !items.isEmpty { board.writeObjects(items) }
+        }
+    }
+
+    static func set(_ text: String) {
+        onMain {
+            let board = NSPasteboard.general
+            board.clearContents()
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            item.setData(Data(), forType: transient)   // ask clipboard managers to skip it
+            item.setData(Data(), forType: concealed)
+            board.writeObjects([item])
+        }
+    }
+
+    /// Presses ⌘C and waits for the clipboard to change. nil means nothing was copied.
+    static func copySelection(timeout: TimeInterval = 0.35) -> String? {
+        let before = changeCount
+        Keys.press(Keys.c, flags: .maskCommand)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            usleep(15000)
+            if changeCount != before {
+                usleep(10000)
+                return onMain { NSPasteboard.general.string(forType: .string) } ?? ""
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - Accessibility helpers
+
+enum AX {
+    /// Length of the current text selection in the focused field, or nil if the app doesn't say.
+    static func selectionLength() -> Int? {
+        let system = AXUIElementCreateSystemWide()
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focusedRef = focused, CFGetTypeID(focusedRef) == AXUIElementGetTypeID() else { return nil }
+        let element = focusedRef as! AXUIElement
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+              let rangeRef = value, CFGetTypeID(rangeRef) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(rangeRef as! AXValue, .cfRange, &range) else { return nil }
+        return range.length
+    }
+}
+
+// MARK: - Automatic italics: where and how to apply KeyJaya's styling
+
+/// One run of the engine's styling, in UTF-16 offsets of a choice's text.
+struct StyleSpan {
+    let start: Int
+    let length: Int
+    let italic: Bool      // false: explicitly roman (e.g. a name or a loanword in a passage)
+    let force: Bool       // false: leave bold text alone (KeyJaya's passage rule)
+
+    static func parse(_ value: Any?) -> [StyleSpan] {
+        guard let rows = value as? [[Int]] else { return [] }
+        return rows.compactMap { row in
+            row.count >= 4 ? StyleSpan(start: row[0], length: row[1], italic: row[2] == 1, force: row[3] == 1) : nil
+        }
+    }
+}
+
+/// What kind of text the caret is in.
+enum Surface: String {
+    case plain       // no formatting: plain fields, terminals, code, passwords, unknown browser fields
+    case markdown    // *italic* markers
+    case rich        // real italics
+}
+
+enum Editors {
+    static let word = "com.microsoft.Word"
+    static let browsers: Set<String> = [
+        "com.google.Chrome", "com.apple.Safari", "org.mozilla.firefox", "company.thebrowser.Browser",
+        "com.microsoft.edgemac", "com.brave.Browser", "app.zen-browser.zen", "com.operasoftware.Opera",
+        "com.vivaldi.Vivaldi", "org.chromium.Chromium"]
+    static let markdownApps: Set<String> = [
+        "md.obsidian", "abnerworks.Typora", "pro.writer.mac", "com.uranusjr.macdown", "net.shinyfrog.bear",
+        "com.zettlr.app", "com.github.marktext"]
+    static let codeEditors: Set<String> = [
+        "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.sublimetext.4",
+        "com.exafunction.windsurf", "com.panic.Nova", "com.barebones.bbedit", "com.coteditor.CotEditor"]
+    static let plainApps: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
+        "net.kovidgoyal.kitty", "io.alacritty", "com.apple.dt.Xcode",
+        "com.adobe.InDesign"]   // InDesign: italic is a font style there, not ⌘I; left plain for now
+
+    static func frontmost() -> String {
+        onMain { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "" }
+    }
+
+    /// Where automatic formatting is safe. Anything uncertain is plain: a plain conversion
+    /// never damages the document.
+    static func surface(bundle: String) -> Surface {
+        if plainApps.contains(bundle) { return .plain }
+        if let element = AXText.focusedElement() {
+            let role = AXText.string(element, kAXRoleAttribute as String) ?? ""
+            let subrole = AXText.string(element, kAXSubroleAttribute as String) ?? ""
+            if subrole == "AXSecureTextField" || subrole == "AXSearchField" || role == "AXTextField" || role == "AXComboBox" {
+                return .plain
+            }
+        }
+        if markdownApps.contains(bundle) { return .markdown }
+        let title = AXText.frontWindowTitle().lowercased()
+        if codeEditors.contains(bundle) {
+            return title.contains(".md") || title.contains(".markdown") ? .markdown : .plain
+        }
+        if browsers.contains(bundle) {
+            // Only document editors take formatting; ordinary web text boxes stay plain.
+            return title.contains("google docs") || title.contains("microsoft word") || title.contains(".docx") || title.hasSuffix(" - word") ? .rich : .plain
+        }
+        return .rich
+    }
+}
+
+enum AXText {
+    static func focusedElement() -> AXUIElement? {
+        let system = AXUIElementCreateSystemWide()
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let ref = focused, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+        return (ref as! AXUIElement)
+    }
+
+    static func string(_ element: AXUIElement, _ attribute: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    static func frontWindowTitle() -> String {
+        guard let pid = onMain({ NSWorkspace.shared.frontmostApplication?.processIdentifier }) else { return "" }
+        let app = AXUIElementCreateApplication(pid)
+        var window: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
+              let ref = window, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return "" }
+        return string(ref as! AXUIElement, kAXTitleAttribute as String) ?? ""
+    }
+
+    static func selectedRange(_ element: AXUIElement) -> CFRange? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+              let ref = value, CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(ref as! AXValue, .cfRange, &range) else { return nil }
+        return range
+    }
+
+    @discardableResult
+    static func setSelectedRange(_ element: AXUIElement, _ range: CFRange) -> Bool {
+        var value = range
+        guard let ref = AXValueCreate(.cfRange, &value) else { return false }
+        return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, ref) == .success
+    }
+
+    static func rangeSettable(_ element: AXUIElement) -> Bool {
+        var settable: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(element, kAXSelectedTextRangeAttribute as CFString, &settable) == .success && settable.boolValue
+    }
+
+    struct Face {
+        let italic: Bool
+        let bold: Bool
+    }
+
+    /// Italic/bold of each UTF-16 unit in `range`, read from the app's own attributed text.
+    /// nil when the app doesn't report fonts.
+    static func faces(_ element: AXUIElement, _ range: CFRange) -> [Face]? {
+        if range.length == 0 { return [] }
+        guard range.location >= 0, range.length > 0 else { return nil }
+        var value = range
+        guard let parameter = AXValueCreate(.cfRange, &value) else { return nil }
+        var result: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, "AXAttributedStringForRange" as CFString, parameter, &result) == .success,
+              let attributed = result as? NSAttributedString, attributed.length == range.length else { return nil }
+        var faces = [Face](repeating: Face(italic: false, bold: false), count: attributed.length)
+        var sawFont = false
+        attributed.enumerateAttribute(NSAttributedString.Key("AXFontText"), in: NSRange(location: 0, length: attributed.length)) { font, subrange, _ in
+            guard let font = font as? [String: Any] else { return }
+            sawFont = true
+            let name = ["AXFontName", "AXVisibleName", "AXFontFamily"].compactMap { font[$0] as? String }.joined(separator: " ").lowercased()
+            let face = Face(italic: name.contains("italic") || name.contains("oblique"),
+                            bold: name.contains("bold") || name.contains("black") || name.contains("heavy"))
+            for unit in subrange.location..<(subrange.location + subrange.length) where unit < faces.count {
+                faces[unit] = face
+            }
+        }
+        return sawFont ? faces : nil
+    }
+}
+
+/// Microsoft Word for Mac: italics are set on/off explicitly (never toggled) through AppleScript.
+/// The first use asks for Automation permission ("KeyJaya wants to control Microsoft Word").
+enum WordScript {
+    @discardableResult
+    static func run(_ source: String) -> NSAppleEventDescriptor? {
+        onMain { () -> NSAppleEventDescriptor? in
+            var error: NSDictionary?
+            let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
+            if let error = error {
+                Log.write("Word script failed: \(error[NSAppleScript.errorNumber] ?? "?")")
+                return nil
+            }
+            return result
+        }
+    }
+
+    static func setItalic(_ on: Bool) -> Bool {
+        run("tell application id \"com.microsoft.Word\" to set italic of font object of selection to \(on)") != nil
+    }
+
+    /// Word's caret position once it has caught up with our keystrokes (Apple events can
+    /// overtake queued typing, so wait until the position stops changing).
+    static func settledEnd() -> Int? {
+        var previous: Int?
+        for _ in 0..<15 {
+            usleep(40000)
+            guard let now = run("tell application id \"com.microsoft.Word\" to get selection end of selection")?.int32Value else {
+                return nil
+            }
+            if previous == Int(now) { return Int(now) }
+            previous = Int(now)
+        }
+        return previous
+    }
+
+    /// Italic state of document characters [start, end); nil when mixed or unknown.
+    static func italic(start: Int, end: Int) -> Bool? {
+        guard start >= 0, end > start else { return nil }
+        return value(run("tell application id \"com.microsoft.Word\" to get italic of font object of (create range active document start \(start) end \(end))"))
+    }
+
+    static func quoted(_ text: String) -> String {
+        var out = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            case "\n", "\r": out += "\\r"            // Word paragraphs are returns
+            case "\t": out += "\\t"
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out + "\""
+    }
+
+    /// Replaces text and sets its italics in ONE script, with no keystrokes, so nothing can race:
+    /// either the `oldLength` UTF-16 units before the caret or (nil) the current selection.
+    /// `target` is italic on/off per UTF-16 unit of `text` (nil = leave). Afterwards the caret
+    /// sits after the new text and the typing style is `base`, so nothing leaks onward.
+    @discardableResult
+    static func replace(oldLength: Int?, with text: String, target: [Bool?], base: Bool) -> Bool {
+        var lines = ["tell application id \"com.microsoft.Word\"", "set d to active document"]
+        if let old = oldLength {
+            lines.append("set e to selection end of selection")
+            lines.append("set s to e - \(old)")
+        } else {
+            lines.append("set s to selection start of selection")
+            lines.append("set e to selection end of selection")
+        }
+        lines.append("set content of (create range d start s end e) to \(quoted(text))")
+        var at = 0
+        while at < target.count {
+            guard let want = target[at] else {
+                at += 1
+                continue
+            }
+            var stop = at + 1
+            while stop < target.count, target[stop] == want { stop += 1 }
+            lines.append("set italic of font object of (create range d start (s + \(at)) end (s + \(stop))) to \(want)")
+            at = stop
+        }
+        let length = text.utf16.count
+        lines.append("select (create range d start (s + \(length)) end (s + \(length)))")
+        lines.append("set italic of font object of selection to \(base)")
+        lines.append("end tell")
+        return run(lines.joined(separator: "\n")) != nil
+    }
+
+    /// Sets italic on/off for each (start, end, italic) range in one script.
+    @discardableResult
+    static func setItalic(ranges: [(start: Int, end: Int, italic: Bool)]) -> Bool {
+        guard !ranges.isEmpty else { return true }
+        var lines = ["tell application id \"com.microsoft.Word\"", "set d to active document"]
+        for range in ranges where range.end > range.start {
+            lines.append("set italic of font object of (create range d start \(range.start) end \(range.end)) to \(range.italic)")
+        }
+        lines.append("end tell")
+        return run(lines.joined(separator: "\n")) != nil
+    }
+
+    /// The selection's italic state (at a caret: the typing style); nil when mixed or unknown.
+    static func italic() -> Bool? {
+        value(run("tell application id \"com.microsoft.Word\" to get italic of font object of selection"))
+    }
+
+    private static func value(_ result: NSAppleEventDescriptor?) -> Bool? {
+        guard let result = result else { return nil }
+        switch result.descriptorType {
+        case DescType(typeTrue): return true
+        case DescType(typeFalse): return false
+        case DescType(typeBoolean): return result.booleanValue
+        default:
+            let number = result.int32Value
+            return number == 1 ? true : number == 0 ? false : nil
+        }
+    }
+}
+
+enum Caret {
+    static func left(_ count: Int, select: Bool = false) {
+        guard count > 0 else { return }
+        for _ in 0..<count { Keys.press(Keys.left, flags: select ? .maskShift : []) }
+    }
+
+    static func right(_ count: Int) {
+        guard count > 0 else { return }
+        for _ in 0..<count { Keys.press(Keys.right) }
+    }
+}
+
+/// Applies italic/roman to text that sits right before the caret.
+///   accessibility: reads the editor's real formatting and changes only what differs (TextEdit,
+///                  Notes, Pages, Mail and other native editors);
+///   word:          Shift-arrow selection + AppleScript that sets italic on/off explicitly;
+///   keyboard:      Shift-arrow selection + ⌘I, trusting KeyJaya's own model (Google Docs and
+///                  Word for the web, which don't report formatting).
+final class Styler {
+    enum Method {
+        case accessibility(AXUIElement)
+        case word
+        case keyboard
+    }
+
+    let method: Method
+
+    init(method: Method) {
+        self.method = method
+    }
+
+    var usesKeyboard: Bool {
+        if case .keyboard = method { return true }
+        return false
+    }
+
+    static func detect(bundle: String) -> Styler {
+        if bundle == Editors.word { return Styler(method: .word) }
+        if !Editors.browsers.contains(bundle), let element = AXText.focusedElement(),
+           AXText.rangeSettable(element), let caret = AXText.selectedRange(element), caret.location > 0,
+           AXText.faces(element, CFRange(location: caret.location - 1, length: 1)) != nil {
+            return Styler(method: .accessibility(element))
+        }
+        return Styler(method: .keyboard)
+    }
+
+    /// Italic state of the text just before the last `units` UTF-16 units before the caret
+    /// (the surrounding style a conversion continues from); false when unknown.
+    func base(beforeLast units: Int, graphemes: Int) -> Bool {
+        switch method {
+        case .accessibility(let element):
+            guard let caret = AXText.selectedRange(element), caret.location - units > 0,
+                  let face = AXText.faces(element, CFRange(location: caret.location - units - 1, length: 1))?.first else { return false }
+            return face.italic
+        case .word:
+            guard let end = WordScript.settledEnd(), end - units > 0 else { return false }
+            return WordScript.italic(start: end - units - 1, end: end - units) ?? false
+        case .keyboard:
+            return false
+        }
+    }
+
+    /// Italic state of each of the last `units` UTF-16 units before the caret; nil when unknown.
+    func snapshot(lastUnits units: Int) -> [Bool]? {
+        if case .word = method {
+            guard let end = WordScript.settledEnd(), end >= units,
+                  let italic = WordScript.italic(start: end - units, end: end) else { return nil }
+            return Array(repeating: italic, count: units)     // Word reports one state per range
+        }
+        guard case .accessibility(let element) = method, let caret = AXText.selectedRange(element),
+              caret.location >= units, let faces = AXText.faces(element, CFRange(location: caret.location - units, length: units)) else {
+            return nil
+        }
+        return faces.map { $0.italic }
+    }
+
+    struct Run {
+        let start: Int
+        let end: Int
+        let italic: Bool
+    }
+
+    /// Maximal runs where `current` differs from a wanted style (nil = leave as is).
+    static func runs(from current: [Bool], to target: [Bool?]) -> [Run] {
+        var result: [Run] = []
+        var at = 0
+        while at < target.count {
+            guard let want = target[at], at < current.count, current[at] != want else {
+                at += 1
+                continue
+            }
+            var end = at + 1
+            while end < target.count, end < current.count, let next = target[end], next == want, current[end] != want { end += 1 }
+            result.append(Run(start: at, end: end, italic: want))
+            at = end
+        }
+        return result
+    }
+
+    /// Restyles `text` (just before the caret). `assumed` is KeyJaya's model of its current
+    /// styling, used when the editor can't report it; `target` is the wanted styling per UTF-16
+    /// unit (nil = leave unchanged); `force` false marks units to skip when they're bold.
+    func apply(text: String, assumed: [Bool], target: [Bool?], force: [Bool]? = nil) {
+        let units = text.utf16.count
+        guard units > 0, target.count == units, assumed.count == units else { return }
+        if case .word = method {
+            // Explicit on/off for every styled run (idempotent, so no need to know the current state).
+            guard let end = WordScript.settledEnd(), end >= units else { return }
+            let start = end - units
+            var ranges: [(start: Int, end: Int, italic: Bool)] = []
+            var at = 0
+            while at < units {
+                guard let want = target[at] else {
+                    at += 1
+                    continue
+                }
+                var stop = at + 1
+                while stop < units, target[stop] == want { stop += 1 }
+                ranges.append((start: start + at, end: start + stop, italic: want))
+                at = stop
+            }
+            WordScript.setItalic(ranges: ranges)
+            return
+        }
+        if case .accessibility(let element) = method, let caret = AXText.selectedRange(element), caret.location >= units {
+            let start = caret.location - units
+            let faces = AXText.faces(element, CFRange(location: start, length: units))
+            let actual = faces?.map { $0.italic } ?? assumed
+            for run in Styler.runs(from: actual, to: target) {
+                if let faces = faces, let force = force, !force[run.start],
+                   faces[run.start..<run.end].contains(where: { $0.bold }) {
+                    continue                              // KeyJaya leaves bold text alone unless forced
+                }
+                let range = CFRange(location: start + run.start, length: run.end - run.start)
+                guard AXText.setSelectedRange(element, range) else { break }
+                usleep(15000)
+                Keys.press(Keys.i, flags: .maskCommand)
+                usleep(40000)
+                if let after = AXText.faces(element, range), after.contains(where: { $0.italic != run.italic }) {
+                    Log.write("italic change not taken (font may have no italic face)")
+                }
+            }
+            AXText.setSelectedRange(element, CFRange(location: caret.location, length: 0))
+            usleep(15000)
+            return
+        }
+        keyboardApply(text: text, runs: Styler.runs(from: assumed, to: target))
+    }
+
+    private func keyboardApply(text: String, runs: [Run]) {
+        guard !runs.isEmpty else { return }
+        // Arrow keys move by character (grapheme); spans are in UTF-16 units.
+        var graphemeAt = [Int](repeating: 0, count: text.utf16.count + 1)
+        var unit = 0, index = 0
+        for character in text {
+            for _ in 0..<character.utf16.count {
+                graphemeAt[unit] = index
+                unit += 1
+            }
+            index += 1
+        }
+        graphemeAt[unit] = index
+        let total = index
+        var position = total
+        for run in runs.reversed() {
+            let start = graphemeAt[run.start], end = graphemeAt[run.end]
+            guard end > start, end <= position else { continue }
+            Caret.left(position - end)
+            Caret.left(end - start, select: true)
+            usleep(15000)
+            if case .word = method {
+                _ = WordScript.setItalic(run.italic)
+            } else {
+                Keys.press(Keys.i, flags: .maskCommand)
+            }
+            usleep(30000)
+            Keys.press(Keys.left)                 // collapse to the run's start
+            position = start
+        }
+        Caret.right(total - position)
+    }
+
+    /// After styled text, make typing continue in the surrounding style rather than the last
+    /// character's (editors carry the previous character's style forward).
+    func continueTyping(base: Bool, lastCharacterItalic: Bool) {
+        guard base != lastCharacterItalic else { return }
+        if case .word = method {
+            _ = WordScript.setItalic(base)
+        } else {
+            Keys.press(Keys.i, flags: .maskCommand)
+            usleep(20000)
+        }
+    }
+}
+
+/// Formatting bookkeeping for one word conversion on a rich-text surface.
+final class StyleState {
+    let styler: Styler
+    let base: Bool              // style of the surrounding text
+    let original: [Bool]?       // the original text's italics per UTF-16 unit, when readable
+    var current: [Bool]         // KeyJaya's model of the text it last put in
+
+    init(styler: Styler, base: Bool, original: [Bool]?, current: [Bool]) {
+        self.styler = styler
+        self.base = base
+        self.original = original
+        self.current = current
+    }
+
+    /// Captures formatting before `text` (just before the caret) is replaced.
+    static func capture(bundle: String, original text: String) -> StyleState {
+        let styler = Styler.detect(bundle: bundle)
+        let units = text.utf16.count
+        let base = styler.base(beforeLast: units, graphemes: text.count)
+        let original = styler.snapshot(lastUnits: units)
+        return StyleState(styler: styler, base: base, original: original,
+                          current: original ?? Array(repeating: base, count: units))
+    }
+}
+
+/// macOS autocorrect "fixes" unfamiliar words such as bhakti → Bhakti a moment after KeyJaya
+/// types them. Teaching the spell checker each converted spelling (as "Learn Spelling" does)
+/// stops that and removes the red underlines. Stored in ~/Library/Spelling/LocalDictionary.
+enum Spelling {
+    static func learn(_ text: String) {
+        guard text.count <= 80 else { return }          // single words and abbreviations, not verses
+        var words: [String] = []
+        var current = ""
+        for character in text {
+            if character.isLetter || character.unicodeScalars.allSatisfy({ $0.properties.generalCategory == .nonspacingMark }) {
+                current.append(character)
+            } else {
+                if !current.isEmpty { words.append(current) }
+                current = ""
+            }
+        }
+        if !current.isEmpty { words.append(current) }
+        onMain {
+            let checker = NSSpellChecker.shared
+            for word in words where word.count >= 2 && !checker.hasLearnedWord(word) {
+                checker.learnWord(word)
+            }
+        }
+    }
+}
+
+// MARK: - Text helpers
+
+// MARK: - Settings: which keys trigger what, and the output encoding
+
+/// A key the user chose for an action: a modifier tapped on its own (Left Control), a single
+/// key (` or F5), or a shortcut (⌃Space, ⌥⌘K). Recorded by pressing it in Customize Keys.
+struct Shortcut: Equatable {
+    var keyCode: Int64
+    var modifiers: UInt64       // ⌘ ⌥ ⌃ ⇧ held with a key; 0 for a tap or a key on its own
+    var tap: Bool               // a modifier key tapped by itself
+
+    static let defaultWord = Shortcut(keyCode: 59, modifiers: 0, tap: true)       // Left Control
+    static let defaultLetter = Shortcut(keyCode: 50, modifiers: 0, tap: false)    // `
+
+    static let relevant: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+
+    /// Modifier keys that can be tapped alone, with the flag each one sets.
+    static let modifierKeys: [Int64: (name: String, flag: CGEventFlags)] = [
+        59: ("Left Control", .maskControl), 62: ("Right Control", .maskControl),
+        58: ("Left Option", .maskAlternate), 61: ("Right Option", .maskAlternate),
+        55: ("Left Command", .maskCommand), 54: ("Right Command", .maskCommand),
+        56: ("Left Shift", .maskShift), 60: ("Right Shift", .maskShift),
+        63: ("Fn", .maskSecondaryFn)]
+
+    static let keyNames: [Int64: String] = [
+        0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V", 11: "B", 12: "Q",
+        13: "W", 14: "E", 15: "R", 16: "Y", 17: "T", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5",
+        24: "=", 25: "9", 26: "7", 27: "-", 28: "8", 29: "0", 30: "]", 31: "O", 32: "U", 33: "[", 34: "I",
+        35: "P", 37: "L", 38: "J", 39: "'", 40: "K", 41: ";", 42: "\\", 43: ",", 44: "/", 45: "N", 46: "M",
+        47: ".", 50: "`", 10: "§", 49: "Space", 36: "Return", 48: "Tab", 53: "Esc", 51: "Delete",
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9",
+        109: "F10", 103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17",
+        79: "F18", 80: "F19", 123: "←", 124: "→", 125: "↓", 126: "↑", 115: "Home", 119: "End",
+        116: "Page Up", 121: "Page Down", 117: "Forward Delete", 76: "Enter"]
+
+    var title: String {
+        if tap {
+            let name = Shortcut.modifierKeys[keyCode]?.name ?? ("Key " + String(keyCode))
+            return name + " (tap)"
+        }
+        let flags = CGEventFlags(rawValue: modifiers)
+        var text = ""
+        if flags.contains(.maskControl) { text += "⌃" }
+        if flags.contains(.maskAlternate) { text += "⌥" }
+        if flags.contains(.maskShift) { text += "⇧" }
+        if flags.contains(.maskCommand) { text += "⌘" }
+        return text + (Shortcut.keyNames[keyCode] ?? ("Key " + String(keyCode)))
+    }
+
+    /// Keys that would break ordinary typing if used alone.
+    var blocksTyping: Bool {
+        if tap || keyCode == 50 || keyCode == 10 { return false }
+        let flags = CGEventFlags(rawValue: modifiers)
+        let chord = flags.contains(.maskCommand) || flags.contains(.maskControl) || flags.contains(.maskAlternate)
+        if chord { return false }
+        let functionKeys: Set<Int64> = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80]
+        return !functionKeys.contains(keyCode)
+    }
+
+    var storage: String { "\(tap ? "tap" : "key"):\(keyCode):\(modifiers)" }
+
+    init(keyCode: Int64, modifiers: UInt64, tap: Bool) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+        self.tap = tap
+    }
+
+    init?(storage: String) {
+        let parts = storage.split(separator: ":")
+        guard parts.count == 3, let code = Int64(parts[1]), let mods = UInt64(parts[2]) else { return nil }
+        self.init(keyCode: code, modifiers: mods, tap: parts[0] == "tap")
+        if tap && Shortcut.modifierKeys[keyCode] == nil { return nil }
+    }
+
+    /// Settings saved by the first Mac version (a fixed list of choices).
+    init?(legacy: String?) {
+        switch legacy ?? "" {
+        case "leftControl": self.init(keyCode: 59, modifiers: 0, tap: true)
+        case "rightControl": self.init(keyCode: 62, modifiers: 0, tap: true)
+        case "leftOption": self.init(keyCode: 58, modifiers: 0, tap: true)
+        case "rightOption": self.init(keyCode: 61, modifiers: 0, tap: true)
+        case "rightCommand": self.init(keyCode: 54, modifiers: 0, tap: true)
+        case "backtick": self.init(keyCode: 50, modifiers: 0, tap: false)
+        default: return nil
+        }
+    }
+
+    /// Does this key press (not a tap) match the shortcut?
+    func matches(keyCode code: Int64, flags: CGEventFlags) -> Bool {
+        !tap && code == keyCode && flags.intersection(Shortcut.relevant).rawValue == modifiers
+    }
+}
+
+enum Encoding: String, CaseIterable {
+    case unicode, balaram, plain
+
+    var title: String {
+        switch self {
+        case .unicode: return "Unicode / IAST  (kṛṣṇa)"
+        case .balaram: return "Balarama / Legacy  (kåñëa)"
+        case .plain: return "Plain / ASCII  (krsna)"
+        }
+    }
+}
+
+struct Settings {
+    var wordKey: Shortcut
+    var letterKey: Shortcut
+    var encoding: Encoding
+    var italicize: Bool
+    var learnSpellings: Bool
+
+    static func load() -> Settings {
+        let store = UserDefaults.standard
+        var settings = Settings(
+            wordKey: store.string(forKey: "wordShortcut").flatMap { Shortcut(storage: $0) }
+                ?? Shortcut(legacy: store.string(forKey: "wordTrigger")) ?? .defaultWord,
+            letterKey: store.string(forKey: "letterShortcut").flatMap { Shortcut(storage: $0) }
+                ?? Shortcut(legacy: store.string(forKey: "letterTrigger")) ?? .defaultLetter,
+            encoding: Encoding(rawValue: store.string(forKey: "encoding") ?? "") ?? .unicode,
+            italicize: store.object(forKey: "italicize") as? Bool ?? true,
+            learnSpellings: store.object(forKey: "learnSpellings") as? Bool ?? true)
+        if settings.wordKey == settings.letterKey {
+            settings.wordKey = .defaultWord
+            settings.letterKey = .defaultLetter
+        }
+        return settings
+    }
+
+    func save() {
+        let store = UserDefaults.standard
+        store.set(wordKey.storage, forKey: "wordShortcut")
+        store.set(letterKey.storage, forKey: "letterShortcut")
+        store.set(encoding.rawValue, forKey: "encoding")
+        store.set(italicize, forKey: "italicize")
+        store.set(learnSpellings, forKey: "learnSpellings")
+    }
+}
+
+enum Token {
+    static let connectors: Set<Character> = ["-", "\u{2011}", "\u{2013}", "'", "\u{2019}", "."]
+
+    static func isWordCharacter(_ c: Character) -> Bool {
+        c.isLetter || c.isNumber || c.unicodeScalars.allSatisfy { $0.properties.generalCategory == .nonspacingMark }
+    }
+
+    /// The word right before the end of `text`, plus any punctuation attached after it.
+    /// "Krishna," → ("Krishna", ",", start). A trailing space means there is no target.
+    static func trailing(in text: String) -> (word: String, suffix: String, start: Int)? {
+        let chars = Array(text)
+        var end = chars.count
+        while end > 0, !isWordCharacter(chars[end - 1]), !chars[end - 1].isWhitespace { end -= 1 }
+        guard end > 0, !chars[end - 1].isWhitespace else { return nil }
+        var start = end
+        while start > 0, isWordCharacter(chars[start - 1]) || connectors.contains(chars[start - 1]) { start -= 1 }
+        while start < end, connectors.contains(chars[start]) { start += 1 }
+        guard start < end else { return nil }
+        return (String(chars[start..<end]), String(chars[end...]), start)
+    }
+}
+
+// MARK: - Controller
+
+/// Something we just inserted: lets the word key cycle it and Backspace undo it.
+struct Conversion {
+    enum Kind { case word, letter }
+    var kind: Kind
+    var original: String          // exact text before the first change (prefix + word + suffix)
+    var prefix: String
+    var choices: [String]         // forms of the word, in cycle order
+    var spans: [[StyleSpan]]      // engine styling per choice, offsets within the choice
+    var origin: Int               // the stop that restores `original` and its formatting (-1: none)
+    var index: Int
+    var suffix: String
+    var style: StyleState?        // nil: no formatting (plain/Markdown surface, italics off, letters)
+
+    var inserted: String { index == origin ? original : prefix + choices[index] + suffix }
+
+    /// Wanted italics of `inserted` per UTF-16 unit, or nil when there's no formatting.
+    var wanted: [Bool]? {
+        guard let style = style else { return nil }
+        if index == origin {
+            return style.original ?? Array(repeating: style.base, count: original.utf16.count)
+        }
+        var word = Array(repeating: style.base, count: choices[index].utf16.count)
+        for span in spans[index] {
+            let end = min(word.count, span.start + span.length)
+            guard span.start >= 0, span.start < end else { continue }
+            for unit in span.start..<end { word[unit] = span.italic }
+        }
+        return Array(repeating: style.base, count: prefix.utf16.count) + word
+            + Array(repeating: style.base, count: suffix.utf16.count)
+    }
+}
+
+final class Controller {
+    let worker = DispatchQueue(label: "keyjaya.worker")
+    lazy var engine = Engine(queue: worker)
+    private(set) var tap: CFMachPort?
+
+    // State shared by the event tap (main thread) and the worker; guarded by `lock`.
+    private let lock = NSLock()
+    private var buffer = ""                // what the user just typed here, oldest first
+    private var last: Conversion?          // valid until any unrelated key or click
+    private var busy = false               // a conversion is being typed out
+    private var queued: [CGEvent] = []     // keys pressed while busy, replayed afterwards
+    private var paused = false
+    private var settings = Settings.load()
+    private var heldKey: Int64?            // a modifier key that is down right now
+    private var heldSince: Date?
+    private var heldClean = false          // nothing else was pressed while it was down
+    private var learnSpellings = true      // copied from settings for the worker at each tap
+    private var recording: Action?         // Customize Keys is waiting for a key for this action
+    private var recorded: ((Shortcut?) -> Void)?
+
+    enum Action { case word, letter }
+
+    static let navigationKeys: Set<Int64> = [123, 124, 125, 126, 115, 119, 116, 121, 117, 53]
+    static let lineCopyingApps: Set<String> = ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf"]
+
+    var isPaused: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return paused
+    }
+
+    func setPaused(_ value: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        paused = value
+        buffer = ""
+        last = nil
+    }
+
+    var currentSettings: Settings {
+        lock.lock(); defer { lock.unlock() }
+        return settings
+    }
+
+    /// Saves a key for an action. Returns a reason when it can't be used.
+    func setShortcut(_ shortcut: Shortcut, for action: Action) -> String? {
+        if shortcut.blocksTyping {
+            return "\(shortcut.title) is needed for typing. Use a modifier tap, `, a function key, or a shortcut with ⌃, ⌥ or ⌘."
+        }
+        let current = currentSettings
+        if action == .word && shortcut == current.letterKey || action == .letter && shortcut == current.wordKey {
+            return "\(shortcut.title) is already the \(action == .word ? "letter" : "word") key."
+        }
+        changeSettings { s in
+            if action == .word { s.wordKey = shortcut } else { s.letterKey = shortcut }
+        }
+        return nil
+    }
+
+    func restoreDefaultKeys() {
+        changeSettings { s in
+            s.wordKey = .defaultWord
+            s.letterKey = .defaultLetter
+        }
+    }
+
+    /// Customize Keys: the next key, shortcut or modifier tap is captured (not typed) and
+    /// handed to `completion` on the main thread; nil means cancelled with Esc.
+    func record(for action: Action, completion: @escaping (Shortcut?) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        recording = action
+        recorded = completion
+        heldKey = nil
+    }
+
+    func cancelRecording() {
+        lock.lock(); defer { lock.unlock() }
+        recording = nil
+        recorded = nil
+    }
+
+    private func finishRecording(_ shortcut: Shortcut?) {
+        let completion = recorded
+        recording = nil
+        recorded = nil
+        heldKey = nil
+        DispatchQueue.main.async { completion?(shortcut) }
+    }
+
+    func setEncoding(_ encoding: Encoding) {
+        changeSettings { $0.encoding = encoding }
+    }
+
+    func setItalicize(_ on: Bool) {
+        changeSettings { $0.italicize = on }
+    }
+
+    func setLearnSpellings(_ on: Bool) {
+        changeSettings { $0.learnSpellings = on }
+    }
+
+    private func changeSettings(_ edit: (inout Settings) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        edit(&settings)
+        settings.save()
+        buffer = ""
+        last = nil
+        heldKey = nil
+        Log.write("settings: word=\(settings.wordKey.title) letter=\(settings.letterKey.title) encoding=\(settings.encoding.rawValue) italics=\(settings.italicize)")
+    }
+
+    func forgetContext() {
+        lock.lock(); defer { lock.unlock() }
+        buffer = ""
+        last = nil
+    }
+
+    func startTap() -> Bool {
+        if tap != nil { return true }
+        let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
+        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                           eventsOfInterest: mask, callback: tapCallback, userInfo: nil) else {
+            return false
+        }
+        tap = port
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+        Log.write("keyboard tap started")
+        return true
+    }
+
+    // Called for every key/mouse event. Must return quickly.
+    func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        let pass = Unmanaged.passUnretained(event)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let port = tap { CGEvent.tapEnable(tap: port, enable: true) }
+            return pass
+        }
+        if event.getIntegerValueField(.eventSourceUserData) == syntheticMarker { return pass }
+
+        lock.lock(); defer { lock.unlock() }
+        if recording != nil {
+            if type == .flagsChanged {
+                recordTap(event)
+                return pass
+            }
+            if type == .keyDown {
+                let code = event.getIntegerValueField(.keyboardEventKeycode)
+                let mods = event.flags.intersection(Shortcut.relevant).rawValue
+                finishRecording(code == 53 && mods == 0 ? nil : Shortcut(keyCode: code, modifiers: mods, tap: false))
+                return nil
+            }
+            if type == .keyUp { return nil }
+            return pass
+        }
+        if paused { return pass }
+        if busy {
+            if type == .keyDown || type == .keyUp, let copy = event.copy() {
+                queued.append(copy)
+                return nil
+            }
+            return pass
+        }
+        switch type {
+        case .flagsChanged:
+            handleFlags(event)
+            return pass
+        case .keyDown:
+            return handleKeyDown(event) ? nil : pass
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            heldClean = false
+            buffer = ""
+            last = nil
+            return pass
+        default:
+            return pass
+        }
+    }
+
+    /// Detects a modifier key (e.g. Left Control) tapped on its own: down, then up within
+    /// 0.6 s with nothing else pressed in between. Returns the key code of a clean tap.
+    private func modifierTap(_ event: CGEvent, watching: (Int64) -> Bool) -> Int64? {
+        let code = event.getIntegerValueField(.keyboardEventKeycode)
+        if let held = heldKey, held == code, let flag = Shortcut.modifierKeys[held]?.flag {
+            let released = !event.flags.contains(flag)
+            let clean = heldClean && released && (heldSince.map { Date().timeIntervalSince($0) < 0.6 } ?? false)
+            heldKey = nil
+            heldSince = nil
+            heldClean = false
+            return clean ? code : nil
+        }
+        if heldKey == nil, watching(code), let flag = Shortcut.modifierKeys[code]?.flag, event.flags.contains(flag) {
+            heldKey = code
+            heldSince = Date()
+            heldClean = event.flags.intersection(Shortcut.relevant).subtracting(flag).isEmpty
+            return nil
+        }
+        heldClean = false        // some other modifier changed while one was down
+        return nil
+    }
+
+    private func handleFlags(_ event: CGEvent) {
+        let word = settings.wordKey, letter = settings.letterKey
+        guard let code = modifierTap(event, watching: { code in
+            word.tap && word.keyCode == code || letter.tap && letter.keyCode == code
+        }) else { return }
+        if word.tap && word.keyCode == code {
+            scheduleTap()
+        } else if letter.tap && letter.keyCode == code {
+            _ = scheduleLetter(retype: nil)
+        }
+    }
+
+    private func recordTap(_ event: CGEvent) {
+        if let code = modifierTap(event, watching: { Shortcut.modifierKeys[$0] != nil }) {
+            finishRecording(Shortcut(keyCode: code, modifiers: 0, tap: true))
+        }
+    }
+
+    /// Returns true if the key should be swallowed.
+    private func handleKeyDown(_ event: CGEvent) -> Bool {
+        heldClean = false
+        let code = event.getIntegerValueField(.keyboardEventKeycode)
+        let flags = event.flags
+        if settings.wordKey.matches(keyCode: code, flags: flags) {
+            scheduleTap()
+            return true
+        }
+        if settings.letterKey.matches(keyCode: code, flags: flags) {
+            let text = unicodeString(event)
+            let plainKey = settings.letterKey.modifiers == 0 || settings.letterKey.modifiers == CGEventFlags.maskShift.rawValue
+            // A plain key (like `) still types normally when there's no letter before it.
+            if scheduleLetter(retype: plainKey ? text : nil) { return true }
+            if !plainKey { return true }
+        }
+        if flags.contains(.maskCommand) || flags.contains(.maskControl) {
+            buffer = ""
+            last = nil
+            return false
+        }
+        if code == 51 {                                  // Delete (Backspace)
+            if let conversion = last {
+                scheduleUndo(conversion)
+                return true
+            }
+            if !buffer.isEmpty { buffer.removeLast() }
+            return false
+        }
+        if Controller.navigationKeys.contains(code) {
+            buffer = ""
+            last = nil
+            return false
+        }
+        if code == 36 || code == 76 { append("\n"); return false }     // Return / Enter
+        if code == 48 { append("\t"); return false }                   // Tab
+
+        let text = unicodeString(event)
+        let isTyping = !text.isEmpty && !text.unicodeScalars.contains {
+            $0.value < 0x20 || $0.value == 0x7F || (0xF700...0xF8FF).contains($0.value)
+        }
+        if isTyping { append(text) } else { buffer = ""; last = nil }
+        return false
+    }
+
+    private func append(_ text: String) {
+        last = nil
+        buffer += text
+        if buffer.count > 300 { buffer = String(buffer.suffix(200)) }
+    }
+
+    // MARK: Scheduling (called with the lock held)
+
+    /// Cycles the diacritic on the letter just typed (a → ā / ä). Returns false when there's no
+    /// letter before the caret. `retype` is the character of a plain letter key (like `), typed
+    /// after all when the letter has no diacritic forms.
+    private func scheduleLetter(retype: String?) -> Bool {
+        guard let previous = buffer.last, previous.isLetter else { return false }
+        let original = last?.kind == .letter ? last!.original : String(previous)
+        let mode = settings.encoding.rawValue
+        let typed = buffer
+        busy = true
+        worker.async {
+            guard let replacement = self.engine.request(["letter", String(previous), mode]).first,
+                  !replacement.isEmpty else {
+                // Not a letter with diacritic forms: type the key we held back.
+                if let retype = retype, !retype.isEmpty { Keys.type(retype) }
+                self.finish(buffer: retype.map { typed + $0 }, last: nil)
+                return
+            }
+            Keys.backspace(1)
+            Keys.type(replacement)
+            let conversion = Conversion(kind: .letter, original: original, prefix: "", choices: [replacement],
+                                        spans: [[]], origin: -1, index: 0, suffix: "", style: nil)
+            self.finish(buffer: String(typed.dropLast()) + replacement, last: conversion)
+        }
+        return true
+    }
+
+    private func scheduleUndo(_ conversion: Conversion) {
+        busy = true
+        let restored = String(buffer.dropLast(conversion.inserted.count)) + conversion.original
+        worker.async {
+            var back = conversion
+            if back.kind == .word, back.origin >= 0 { back.index = back.origin }
+            self.replace(old: conversion.inserted, with: conversion.original,
+                         model: back.kind == .word ? back.wanted : nil, style: conversion.style)
+            self.finish(buffer: restored, last: nil)
+        }
+    }
+
+    private func scheduleTap() {
+        busy = true
+        let typed = buffer, current = last, mode = settings.encoding.rawValue, italicize = settings.italicize
+        learnSpellings = settings.learnSpellings
+        worker.async { self.performTap(typed: typed, current: current, mode: mode, italicize: italicize) }
+    }
+
+    private func finish(buffer newBuffer: String?, last newLast: Conversion?) {
+        lock.lock()
+        if let value = newBuffer { buffer = value }
+        last = newLast
+        busy = false
+        let replay = queued
+        queued.removeAll()
+        lock.unlock()
+        for event in replay { event.post(tap: .cghidEventTap) }
+    }
+
+    // MARK: Word conversion (worker queue)
+
+    /// Swaps `old` (just before the caret) for `new`. With a style state, it first returns the
+    /// old text to the surrounding style (so deleting it can't leave its italics as the typing
+    /// style), types the new text, applies `model`, then lets typing continue in the
+    /// surrounding style.
+    /// Teaches the spell checker the form about to be typed (not the user's original).
+    private func learn(_ conversion: Conversion) {
+        guard learnSpellings, conversion.kind == .word, conversion.index != conversion.origin else { return }
+        Spelling.learn(conversion.choices[conversion.index])
+    }
+
+    private func replace(old: String, with new: String, model: [Bool]?, style: StyleState?) {
+        guard let style = style, let model = model, model.count == new.utf16.count else {
+            Keys.backspace(old.count)
+            Keys.type(new)
+            return
+        }
+        let base = style.base
+        if case .word = style.styler.method {
+            _ = WordScript.settledEnd()          // let Word finish taking the user's typing
+            if WordScript.replace(oldLength: old.utf16.count, with: new, target: model.map { Optional($0) }, base: base) {
+                style.current = model
+                return
+            }
+        }
+        let oldUnits = old.utf16.count
+        if style.current.count == oldUnits {
+            style.styler.apply(text: old, assumed: style.current,
+                               target: Array(repeating: Optional(base), count: oldUnits))
+        }
+        Keys.backspace(old.count)
+        Keys.type(new)
+        style.styler.apply(text: new, assumed: Array(repeating: base, count: model.count), target: model.map { Optional($0) })
+        if let last = model.last {
+            style.styler.continueTyping(base: base, lastCharacterItalic: last)
+        }
+        style.current = model
+    }
+
+    private func performTap(typed: String, current: Conversion?, mode: String, italicize: Bool) {
+        guard engine.ready else {
+            NSSound.beep()
+            finish(buffer: nil, last: current)
+            return
+        }
+
+        // 1. Tapping again right after a conversion moves to the next stop of its cycle
+        //    (spellings, italics-only stops, and finally the exact original).
+        if var conversion = current, conversion.kind == .word, conversion.choices.count > 1 {
+            let old = conversion.inserted
+            conversion.index = (conversion.index + 1) % conversion.choices.count
+            let new = conversion.inserted
+            learn(conversion)
+            replace(old: old, with: new, model: conversion.wanted, style: conversion.style)
+            finish(buffer: String(typed.dropLast(old.count)) + new, last: conversion)
+            return
+        }
+
+        let bundle = Editors.frontmost()
+        let surface = italicize ? Editors.surface(bundle: bundle) : .plain
+
+        // 2. A word we watched being typed: replace it directly, no clipboard needed.
+        //    (If the word starts at the very beginning of what we saw, more of it may sit
+        //    before that point in the document, so we read it from the document instead.)
+        if let token = Token.trailing(in: typed), token.start > 0 {
+            let original = token.word + token.suffix
+            let context = String(typed.dropLast(token.suffix.count))
+            guard var conversion = makeConversion(prefix: "", word: token.word, suffix: token.suffix, mode: mode,
+                                                  context: context, surface: surface) else {
+                finish(buffer: nil, last: nil)
+                return
+            }
+            if surface == .rich { conversion.style = StyleState.capture(bundle: bundle, original: original) }
+            let new = conversion.inserted
+            learn(conversion)
+            replace(old: original, with: new, model: conversion.wanted, style: conversion.style)
+            finish(buffer: String(typed.dropLast(original.count)) + new, last: conversion)
+            return
+        }
+
+        // 3. Read from the document via the clipboard.
+        let result = clipboardTap(mode: mode, bundle: bundle, surface: surface)
+        finish(buffer: result.buffer, last: result.conversion)
+    }
+
+    /// Asks the engine for the word's cycle (spellings + KeyJaya's italics policy).
+    private func makeConversion(prefix: String, word: String, suffix: String, mode: String,
+                                context: String, surface: Surface) -> Conversion? {
+        guard let plan = engine.requestObject(["word", word, mode, context, surface.rawValue]),
+              let items = plan["choices"] as? [[String: Any]], !items.isEmpty,
+              let first = plan["first"] as? Int, let origin = plan["origin"] as? Int,
+              first >= 0, first < items.count else { return nil }
+        let choices = items.map { $0["text"] as? String ?? "" }
+        let spans = items.map { StyleSpan.parse($0["spans"]) }
+        return Conversion(kind: .word, original: prefix + word + suffix, prefix: prefix, choices: choices,
+                          spans: spans, origin: origin, index: first, suffix: suffix, style: nil)
+    }
+
+    private func clipboardTap(mode: String, bundle: String, surface: Surface) -> (buffer: String, conversion: Conversion?) {
+        let saved = Clipboard.snapshot()
+        var touched = false
+        var ourCount = 0
+        defer {
+            if touched {
+                usleep(150000)    // let the app finish pasting before we put the clipboard back
+                if Clipboard.changeCount == ourCount { Clipboard.restore(saved) }
+            }
+        }
+
+        let selection = AX.selectionLength()
+        let mayHaveSelection = selection.map { $0 > 0 } ?? !Controller.lineCopyingApps.contains(bundle)
+
+        if mayHaveSelection, let selected = Clipboard.copySelection(), !selected.isEmpty {
+            touched = true
+            ourCount = Clipboard.changeCount
+            return convertSelection(selected, mode: mode, bundle: bundle, surface: surface, ourCount: &ourCount)
+        }
+
+        // No selection: select the word before the caret and read it.
+        Keys.press(Keys.left, flags: [.maskAlternate, .maskShift])
+        usleep(30000)
+        guard let grabbed = Clipboard.copySelection(), !grabbed.isEmpty else { return ("", nil) }
+        touched = true
+        ourCount = Clipboard.changeCount
+        Keys.press(Keys.right)              // caret back right after the word
+        usleep(20000)
+        let characters = Array(grabbed)
+        guard let token = Token.trailing(in: grabbed),
+              var conversion = makeConversion(prefix: String(characters[..<token.start]), word: token.word,
+                                              suffix: token.suffix, mode: mode,
+                                              context: String(characters[..<(token.start + token.word.count)]),
+                                              surface: surface) else {
+            return ("", nil)
+        }
+        if surface == .rich { conversion.style = StyleState.capture(bundle: bundle, original: grabbed) }
+        learn(conversion)
+        replace(old: grabbed, with: conversion.inserted, model: conversion.wanted, style: conversion.style)
+        return (conversion.inserted, conversion)
+    }
+
+    private func convertSelection(_ text: String, mode: String, bundle: String, surface: Surface,
+                                  ourCount: inout Int) -> (buffer: String, conversion: Conversion?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Exactly one selected word (or abbreviation / verse reference): same as a typed word.
+        if !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace }), let token = Token.trailing(in: text) {
+            let prefix = String(Array(text)[..<token.start])
+            if var conversion = makeConversion(prefix: prefix, word: token.word, suffix: token.suffix, mode: mode,
+                                               context: prefix + token.word, surface: surface) {
+                Keys.press(Keys.right)      // collapse to the end of the selection
+                usleep(20000)
+                if surface == .rich { conversion.style = StyleState.capture(bundle: bundle, original: text) }
+                learn(conversion)
+                replace(old: text, with: conversion.inserted, model: conversion.wanted, style: conversion.style)
+                return (conversion.inserted, conversion)
+            }
+        }
+
+        // A passage: KeyJaya's passage policy (loanwords roman, names by context, titles...).
+        guard let result = engine.requestObject(["passage", mode, text, surface.rawValue, ""]),
+              let converted = result["text"] as? String else { return ("", nil) }
+        let spans = StyleSpan.parse(result["spans"])
+        let styler = surface == .rich && !spans.isEmpty ? Styler.detect(bundle: bundle) : nil
+        if let styler = styler, case .word = styler.method {
+            let units = converted.utf16.count
+            var target = [Bool?](repeating: nil, count: units)
+            for span in spans {
+                let end = min(units, span.start + span.length)
+                guard span.start >= 0, span.start < end else { continue }
+                for unit in span.start..<end { target[unit] = span.italic }
+            }
+            if WordScript.replace(oldLength: nil, with: converted, target: target, base: false) {
+                return ("", nil)
+            }
+        }
+        if converted != text || styler?.usesKeyboard == true {
+            // Pasting plain text also gives the keyboard method a known starting style.
+            Clipboard.set(converted)
+            Keys.press(Keys.v, flags: .maskCommand)
+            ourCount = Clipboard.changeCount
+            usleep(150000)
+        } else if styler != nil {
+            Keys.press(Keys.right)          // unchanged text: style it in place
+            usleep(20000)
+        } else {
+            return ("", nil)
+        }
+        if let styler = styler {
+            let units = converted.utf16.count
+            var target = [Bool?](repeating: nil, count: units)
+            var force = [Bool](repeating: true, count: units)
+            for span in spans {
+                let end = min(units, span.start + span.length)
+                guard span.start >= 0, span.start < end else { continue }
+                for unit in span.start..<end {
+                    target[unit] = span.italic
+                    force[unit] = span.force
+                }
+            }
+            let base = styler.base(beforeLast: units, graphemes: converted.count)
+            styler.apply(text: converted, assumed: Array(repeating: base, count: units), target: target, force: force)
+            if let last = target.last, let lastItalic = last {
+                styler.continueTyping(base: base, lastCharacterItalic: lastItalic)
+            }
+        }
+        return ("", nil)
+    }
+}
+
+func unicodeString(_ event: CGEvent) -> String {
+    var length = 0
+    var characters = [UniChar](repeating: 0, count: 16)
+    event.keyboardGetUnicodeString(maxStringLength: 16, actualStringLength: &length, unicodeString: &characters)
+    return String(utf16CodeUnits: characters, count: length)
+}
+
+let controller = Controller()
+
+func tapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
+                 refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    controller.handle(type: type, event: event)
+}
+
+// MARK: - Menu bar
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var statusItem: NSStatusItem!
+    private let engineLine = NSMenuItem(title: "Engine: starting…", action: nil, keyEquivalent: "")
+    private let permissionLine = NSMenuItem(title: "⚠︎ Needs Accessibility permission…", action: nil, keyEquivalent: "")
+    private let pauseItem = NSMenuItem(title: "Pause KeyJaya", action: nil, keyEquivalent: "")
+    private let loginItem = NSMenuItem(title: "Start at Login", action: nil, keyEquivalent: "")
+    private let italicsItem = NSMenuItem(title: "Auto-italicize conversions", action: nil, keyEquivalent: "")
+    private let spellingItem = NSMenuItem(title: "Add converted words to the spelling dictionary", action: nil, keyEquivalent: "")
+    private let wordKeyLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let letterKeyLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private var keysWindow: KeysWindow?
+    private let encodingMenu = NSMenu()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        signal(SIGPIPE, SIG_IGN)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.title = "की"
+        statusItem.button?.toolTip = "KeyJaya"
+        statusItem.menu = buildMenu()
+
+        controller.engine.onStatus = { [weak self] status in
+            DispatchQueue.main.async { self?.engineLine.title = status }
+        }
+        controller.engine.start()
+
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+        startTapWhenAllowed()
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
+            controller.forgetContext()
+        }
+        Log.write("KeyJaya for Mac \(appVersion) launched")
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        controller.engine.stop()
+    }
+
+    private func startTapWhenAllowed() {
+        if controller.startTap() {
+            permissionLine.isHidden = true
+            return
+        }
+        permissionLine.isHidden = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.startTapWhenAllowed() }
+    }
+
+    private func item(_ title: String, _ action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    private func buildMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.delegate = self
+        let header = NSMenuItem(title: "KeyJaya for Mac \(appVersion)", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        engineLine.isEnabled = false
+        permissionLine.target = self
+        permissionLine.action = #selector(openAccessibility)
+        permissionLine.isHidden = true
+        pauseItem.target = self
+        pauseItem.action = #selector(togglePause)
+        loginItem.target = self
+        loginItem.action = #selector(toggleLogin)
+
+        menu.addItem(header)
+        menu.addItem(engineLine)
+        menu.addItem(permissionLine)
+        menu.addItem(.separator())
+        menu.addItem(item("Quick Guide", #selector(showGuide)))
+        menu.addItem(.separator())
+        wordKeyLine.isEnabled = false
+        letterKeyLine.isEnabled = false
+        menu.addItem(wordKeyLine)
+        menu.addItem(letterKeyLine)
+        menu.addItem(item("Customize Keys…", #selector(customizeKeys)))
+        menu.addItem(submenu("Encoding", encodingMenu))
+        italicsItem.target = self
+        italicsItem.action = #selector(toggleItalics)
+        menu.addItem(italicsItem)
+        spellingItem.target = self
+        spellingItem.action = #selector(toggleSpelling)
+        menu.addItem(spellingItem)
+        menu.addItem(.separator())
+        menu.addItem(item("Edit Abbreviations…", #selector(editAbbreviations)))
+        menu.addItem(item("Reload Engine", #selector(reloadEngine)))
+        menu.addItem(.separator())
+        menu.addItem(pauseItem)
+        menu.addItem(loginItem)
+        menu.addItem(item("Accessibility Settings…", #selector(openAccessibility)))
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "Quit KeyJaya", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+        return menu
+    }
+
+    private func submenu(_ title: String, _ sub: NSMenu) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = sub
+        return item
+    }
+
+    private func choice(_ title: String, _ action: Selector, _ value: String, on: Bool) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = value
+        item.state = on ? .on : .off
+        return item
+    }
+
+    private func refreshChoices() {
+        let settings = controller.currentSettings
+        wordKeyLine.title = "Word key: \(settings.wordKey.title)"
+        letterKeyLine.title = "Letter key: \(settings.letterKey.title)"
+        encodingMenu.removeAllItems()
+        for encoding in Encoding.allCases {
+            encodingMenu.addItem(choice(encoding.title, #selector(chooseEncoding(_:)), encoding.rawValue,
+                                        on: settings.encoding == encoding))
+        }
+    }
+
+    @objc private func customizeKeys() {
+        if keysWindow == nil { keysWindow = KeysWindow() }
+        keysWindow?.show()
+    }
+
+    @objc private func chooseEncoding(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let encoding = Encoding(rawValue: raw) else { return }
+        controller.setEncoding(encoding)
+        refreshChoices()
+    }
+
+    @objc private func toggleItalics() {
+        controller.setItalicize(!controller.currentSettings.italicize)
+    }
+
+    @objc private func toggleSpelling() {
+        controller.setLearnSpellings(!controller.currentSettings.learnSpellings)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshChoices()
+        italicsItem.state = controller.currentSettings.italicize ? .on : .off
+        spellingItem.state = controller.currentSettings.learnSpellings ? .on : .off
+        pauseItem.title = controller.isPaused ? "Resume KeyJaya" : "Pause KeyJaya"
+        if #available(macOS 13.0, *) {
+            loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        } else {
+            loginItem.isHidden = true
+        }
+    }
+
+    @objc private func togglePause() {
+        let paused = !controller.isPaused
+        controller.setPaused(paused)
+        statusItem.button?.appearsDisabled = paused
+    }
+
+    @objc private func toggleLogin() {
+        guard #available(macOS 13.0, *) else { return }
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            alert("Couldn't change Start at Login", error.localizedDescription)
+        }
+    }
+
+    @objc private func openAccessibility() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func editAbbreviations() {
+        let textEdit = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
+        NSWorkspace.shared.open([EngineRoot.triggersFile], withApplicationAt: textEdit,
+                                configuration: NSWorkspace.OpenConfiguration())
+        alert("Editing abbreviations",
+              "Add or change entries in the file that just opened, save it, then choose Reload Engine from the की menu.")
+    }
+
+    @objc private func reloadEngine() {
+        controller.engine.restart()
+    }
+
+    @objc private func showGuide() {
+        let settings = controller.currentSettings
+        let word = settings.wordKey.title
+        let letter = settings.letterKey.title
+        let sample = settings.encoding == .unicode ? "Kṛṣṇa" : "Kåñëa"
+        let letterTitle = String(letter.prefix(1)).uppercased() + String(letter.dropFirst())
+        alert("KeyJaya quick guide", """
+        Tap \(word) after a word:
+          Krishna → \(sample)      tap again to cycle: raja → rājā → rāja → raja
+          SP → Śrīla Prabhupāda      BG18.66 → the verse      BG18.66T → translation
+          24 → twenty-four
+        Select text, then tap \(word) to convert a whole passage.
+
+        \(letterTitle) after a letter: a → ā,  s → ṣ → ś → s
+        Backspace right after a conversion puts the original back.
+
+        Auto-italicize (की menu): Sanskrit/Bengali terms become italic by BBT/BVT style —
+          bhakti → bhakti (italic), then tap again for other spellings, last tap restores.
+          Names (Kṛṣṇa) stay roman; in passages, guru/yoga/karma stay roman.
+
+        A space after the word means "no target", so convert before typing the space.
+        Change the keys (Customize Keys…) or switch Unicode / Balarama in the की menu.
+        """)
+    }
+
+    private func alert(_ title: String, _ message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.runModal()
+    }
+}
+
+// MARK: - Customize Keys window
+
+/// Click a box, then press the key you want. A modifier (Left Control, Right Option, Fn…)
+/// tapped by itself, a single key such as ` or F5, or a shortcut such as ⌃Space all work.
+final class KeysWindow: NSObject, NSWindowDelegate {
+    private let window: NSWindow
+    private let wordButton = NSButton(title: "", target: nil, action: nil)
+    private let letterButton = NSButton(title: "", target: nil, action: nil)
+    private let message = NSTextField(wrappingLabelWithString: "")
+    private var recording: Controller.Action?
+
+    override init() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 240),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init()
+        window.title = "KeyJaya: Customize Keys"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+
+        let intro = NSTextField(wrappingLabelWithString:
+            "Click a box, then press the key you want. Tap a modifier such as Left Control or Right Option by itself, press a single key such as ` or F5, or press a shortcut such as ⌃Space. Esc cancels.")
+        let wordLabel = NSTextField(labelWithString: "Word key (convert / cycle words):")
+        let letterLabel = NSTextField(labelWithString: "Letter key (diacritic on one letter):")
+        let reset = NSButton(title: "Restore Defaults", target: self, action: #selector(restoreDefaults))
+        wordButton.target = self
+        wordButton.action = #selector(recordWord)
+        letterButton.target = self
+        letterButton.action = #selector(recordLetter)
+        for button in [wordButton, letterButton] {
+            button.bezelStyle = .rounded
+            button.widthAnchor.constraint(equalToConstant: 190).isActive = true
+        }
+        message.textColor = .secondaryLabelColor
+
+        let grid = NSGridView(views: [[wordLabel, wordButton], [letterLabel, letterButton]])
+        grid.rowSpacing = 10
+        grid.columnSpacing = 12
+        let stack = NSStackView(views: [intro, grid, message, reset])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        intro.preferredMaxLayoutWidth = 420
+        message.preferredMaxLayoutWidth = 420
+        let content = NSView()
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            content.widthAnchor.constraint(equalToConstant: 460)])
+        window.contentView = content
+        refresh()
+    }
+
+    func show() {
+        refresh()
+        message.stringValue = ""
+        window.center()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func refresh() {
+        let settings = controller.currentSettings
+        wordButton.title = recording == .word ? "Press a key…" : settings.wordKey.title
+        letterButton.title = recording == .letter ? "Press a key…" : settings.letterKey.title
+    }
+
+    @objc private func recordWord() { start(.word) }
+    @objc private func recordLetter() { start(.letter) }
+
+    private func start(_ action: Controller.Action) {
+        recording = action
+        message.stringValue = "Waiting for a key… (Esc cancels)"
+        refresh()
+        controller.record(for: action) { [weak self] shortcut in
+            guard let self = self else { return }
+            self.recording = nil
+            if let shortcut = shortcut {
+                if let problem = controller.setShortcut(shortcut, for: action) {
+                    self.message.stringValue = problem
+                } else {
+                    self.message.stringValue = "Saved: \(shortcut.title)"
+                }
+            } else {
+                self.message.stringValue = "Cancelled."
+            }
+            self.refresh()
+        }
+    }
+
+    @objc private func restoreDefaults() {
+        controller.cancelRecording()
+        recording = nil
+        controller.restoreDefaultKeys()
+        message.stringValue = "Restored: Left Control (tap) and `."
+        refresh()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        controller.cancelRecording()
+        recording = nil
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

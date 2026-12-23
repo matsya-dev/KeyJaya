@@ -1,0 +1,4 @@
+# Shell scripts must keep LF endings to run on macOS.
+*.sh text eol=lf
+*.swift text eol=lf
+*.plist text eol=lf

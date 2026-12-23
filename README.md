@@ -38,6 +38,8 @@ Requires **Windows x64 and .NET Framework 4.8**. Balarama fonts are supplied
 separately. See the [installation guide](docs/USER_GUIDE.md#installation) for
 setup details.
 
+**On a Mac?** A macOS menu bar version is in [mac/](mac/README.md).
+
 ## A few examples
 
 | Type | Then press | Result in Unicode |

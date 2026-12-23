@@ -155,6 +155,7 @@ def run_audit(root: Path, development: bool = False) -> int:
         "tools",
         "docs",
         ".github",
+        "mac",
     }
     denied = {
         ".exe",

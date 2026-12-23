@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Compiles KeyJaya's original Windows conversion engine (unchanged C# files from
+    github.com/matsya-dev/KeyJaya) as a small command-line program for macOS.
+    KeyJayaSrc points at the repository's src/ folder (mac/ sits beside it).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>keyjaya-engine</AssemblyName>
+    <StartupObject>EngineServer</StartupObject>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <NoWarn>$(NoWarn);CS0168;CS0219;CS0414;CS0649;CS0169;CS8981;CA1416</NoWarn>
+    <KeyJayaSrc Condition="'$(KeyJayaSrc)' == ''">$(MSBuildThisFileDirectory)../../src</KeyJayaSrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(KeyJayaSrc)/Core.cs" />
+    <Compile Include="$(KeyJayaSrc)/IndexedStore.cs" />
+    <Compile Include="$(KeyJayaSrc)/Configuration.cs" />
+    <Compile Include="$(KeyJayaSrc)/ControlItalics.cs" />
+    <Compile Include="$(KeyJayaSrc)/CopiedConversion.cs" />
+    <Compile Include="$(KeyJayaSrc)/Hindi.cs" />
+    <Compile Include="$(KeyJayaSrc)/IndicScripts.cs" />
+    <Compile Include="$(KeyJayaSrc)/Itrans.cs" />
+    <Compile Include="$(KeyJayaSrc)/Number.cs" />
+    <Compile Include="$(KeyJayaSrc)/Vocabulary.cs" />
+    <Compile Include="$(KeyJayaSrc)/SingleLetters.cs" />
+    <Compile Include="$(KeyJayaSrc)/SelectionFormatting.cs" />
+  </ItemGroup>
+</Project>
