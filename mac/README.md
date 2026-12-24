@@ -1,12 +1,42 @@
 # KeyJaya for Mac
 
-The macOS menu bar version of KeyJaya. It lives in the `mac/` folder of the KeyJaya repository
-and uses the same conversion engine (`../src`) and dictionaries (`../data`) as the Windows app.
+KeyJaya in the macOS menu bar. It uses the same conversion engine (`../src`) and
+dictionaries (`../data`) as the Windows app, so conversions, abbreviations, verses and
+italics follow the same rules on both systems.
 
-Following Matsya's advice, this version **reuses KeyJaya's original engine** (his C# code
-and dictionaries, unchanged) and starts with the core feature: simple text replacement.
+## Install
 
-## What works in this first version
+1. Download **KeyJaya-Setup.pkg** from the
+   [latest release](https://github.com/matsya-dev/KeyJaya/releases/latest) (under **Assets**).
+   It is attached starting with the first release that includes it.
+2. Open it. If macOS says it can't verify the file, follow the
+   [macOS security warning](../README.md#macos-security-warning) steps once.
+3. Click **Continue** and **Install**, and enter your Mac password when asked.
+   KeyJaya is put in **Applications** and opens by itself.
+4. The **Welcome to KeyJaya** window shows where the **की** menu bar icon is and takes you to
+   **System Settings → Privacy & Security → Accessibility**. Turn **KeyJaya** on there. The
+   window shows "✓ Allowed" as soon as it works.
+5. Try it in Notes: type `Krishna`, then tap **Left Control**.
+
+Requirements: macOS 13 Ventura or later, on Apple silicon or Intel. The installer
+includes the engine and all dictionaries (about 200 MB installed); nothing else is needed.
+
+**Permissions.** Accessibility is the only permission KeyJaya needs. The first time it
+italicizes text in Microsoft Word, macOS asks whether KeyJaya may control Word; if you said no,
+KeyJaya explains how to turn it on under **Automation**. KeyJaya never records or sends
+what you type.
+
+**Updating.** Download and open the newer `KeyJaya-Setup.pkg`. The installer quits the
+running copy and replaces the app; your settings, keys, abbreviations and italics exceptions
+stay. Because KeyJaya isn't notarized, macOS may see the new version as a different app: if
+KeyJaya stops responding after an update, remove it from the Accessibility list with **–**,
+then choose **की → Welcome & Setup…** and turn it on again.
+
+**Uninstalling.** Quit KeyJaya from the की menu and drag **KeyJaya** from Applications to the
+Trash. Your settings stay in `~/Library/Application Support/KeyJaya` and
+`~/Library/Preferences/com.keyjaya.mac.plist`; delete those too to remove everything.
+
+## Using it
 
 | You do | You get |
 |---|---|
@@ -64,68 +94,70 @@ How each editor is handled:
 | Where | How |
 |---|---|
 | TextEdit (rich text), Notes, Pages, Mail, other native editors | reads the real formatting through Accessibility and changes only what differs |
-| Microsoft Word for Mac | replaces the text and sets italic on/off in one AppleScript, so the font is kept and nothing races Word (asks once for Automation permission) |
+| Microsoft Word for Mac | through AppleScript (asks once for Automation permission): if only the italics change, only the formatting changes; otherwise only the letters that change are rewritten. Bold, fonts, comments, footnotes and Track Changes are kept, and a change shows as a formatting revision or a small insertion/deletion. KeyJaya checks the text first and changes nothing if it isn't what it expects. An italics-only change undoes with one ⌘Z; a spelling change plus italics can take two or three. |
 | Google Docs, Word for the web | Shift-arrow selection + ⌘I (these don't report formatting) |
 | Obsidian, Typora, iA Writer, Bear, MacDown; `.md` files in VS Code/Cursor/Zed | `*italic*` Markdown markers |
 | Terminals, code files, password/search fields, other web text boxes, InDesign | plain conversion, no formatting |
 
 Turn **Auto-italicize conversions** off to get plain conversions everywhere.
 
+## The की menu
+
+- **Quick Guide**: the shortcuts above. **Welcome & Setup…**: the first-launch window.
+- **Customize Keys…**, **Encoding**, **Auto-italicize conversions**, spelling dictionary.
+- **Edit Abbreviations…**: opens KeyJaya's abbreviation file. Save, then choose **Reload Engine**.
+- **Pause KeyJaya** / **Start at Login** / **Quit**.
+
+Not on the Mac yet: the script shortcuts (plain Roman, ITRANS, Devanagari, Bengali), automatic
+font detection for the encoding, autocorrect and contractions, and italics in InDesign. The
+engine already supports script conversion, so those are the natural next steps.
+
+## If something's off
+
+- **"KeyJaya-Setup.pkg Not Opened" / "can't be opened":** see the
+  [macOS security warning](../README.md#macos-security-warning). Don't turn Gatekeeper off.
+- **Nothing happens when you tap Left Control:** open the की menu. If it says
+  "⚠︎ Needs Accessibility permission…", click it and follow the window. If KeyJaya is already
+  switched on in the list (common right after an update), switch it off and on again; if that
+  doesn't help, select it, click **–**, then turn it on again from the window. The menu should say "Engine: ready".
+- **No की in the menu bar:** open KeyJaya from Applications. On a crowded menu bar, icons can
+  hide behind the notch; quit a few menu bar apps or use a menu bar manager.
+- **Word asks "KeyJaya wants to control Microsoft Word":** click OK; that is how italics are set
+  there. You can change it later in System Settings → Privacy & Security → Automation.
+- **Wrong word converted:** it works best on words you just typed. After clicking somewhere,
+  it reads the word before the cursor with ⌥⇧← and copies it, then restores your clipboard.
+- The log is at `~/Library/Logs/KeyJaya.log` (it never records what you type).
+
+## Build from source
+
+Developers need Apple's command line tools (`xcode-select --install`) and the
+[.NET 8 SDK](https://dotnet.microsoft.com/download). People who use the installer need neither.
+
+| Command (from the repository root) | What it does |
+| --- | --- |
+| `bash mac/package.sh` | Release build: both engines (osx-arm64, osx-x64), universal app, ad-hoc signature, checks, then `mac/dist/KeyJaya-Setup.pkg` and `KeyJaya-Setup.pkg.sha256`. Does not install anything, quit KeyJaya or change your settings. |
+| `bash mac/build.sh` | Developer build for this Mac's architecture; installs into Applications and restarts KeyJaya. |
+| `bash mac/test.sh` | Engine tests (below). |
+
+The version comes from the repository's `VERSION` file. Build output goes to `mac/build` and
+`mac/dist`, which Git ignores.
+
+**Releases.** `.github/workflows/macos.yml` builds the installer on GitHub's Macs, installs it
+there (Apple silicon and Intel), checks it, and keeps it as a workflow artifact for pull
+requests and manual runs (**Actions → macOS installer → Run workflow**). When a release is
+published (for example `v1.9.12`, with the Windows installer attached as usual), the workflow
+adds `KeyJaya-Setup.pkg` and its `.sha256` to that same release a few minutes later. It
+requires the tag to match `VERSION`, never creates a release, and leaves other assets alone.
+A manual run can also attach to an existing release tag.
+
 ### Tests
 
 `./test.sh` runs KeyJaya's own Windows italics and style suites (ControlItalicTests,
 BookStyleTests, NameExceptionTests, about 1,500 checks, unchanged) against the Mac engine
 build, plus `tests/MacEngineTests.cs` for the Mac word/passage requests (121 checks).
-Needs only the .NET SDK (see Install).
+Needs only the .NET SDK.
 
-Not ported yet: the script shortcuts (Devanagari, Bengali, plain, ITRANS), automatic font
-detection for the encoding, autocorrect, and italics in InDesign. The engine already supports
-script conversion, so those are the natural next steps.
 
-## Install (about 10 minutes, once)
-
-Open **Terminal** (⌘Space, type Terminal) and run these one at a time.
-
-1. **Apple's developer tools** (skip if you already have them):
-   ```
-   xcode-select --install
-   ```
-2. **.NET**, which runs KeyJaya's engine. With [Homebrew](https://brew.sh):
-   ```
-   brew install --cask dotnet-sdk
-   ```
-   Or download the **.NET SDK** installer for macOS from https://dotnet.microsoft.com/download.
-   Open a new Terminal window afterwards.
-3. **Build and install KeyJaya** from the `mac` folder of your KeyJaya checkout
-   (GitHub Desktop puts clones in `~/Documents/GitHub` by default):
-   ```
-   cd ~/Documents/GitHub/KeyJaya/mac
-   bash build.sh
-   ```
-   It builds the engine and app from this repository and puts KeyJaya in Applications.
-4. When macOS asks, allow KeyJaya under **System Settings → Privacy & Security → Accessibility**.
-   Look for **की** in the menu bar. The engine takes a few seconds to load.
-
-Try it in Notes: type `Krishna`, tap Left Control.
-
-## The की menu
-
-- **Quick Guide**: the shortcuts above.
-- **Edit Abbreviations…**: opens KeyJaya's abbreviation file. Save, then choose **Reload Engine**.
-- **Pause KeyJaya** / **Start at Login** / **Quit**.
-
-## If something's off
-
-- **Word asks "KeyJaya wants to control Microsoft Word":** click OK; that is how italics are set
-  there. You can change it later in System Settings → Privacy & Security → Automation.
-- **Nothing happens:** check that की shows "Engine: ready" and that KeyJaya is ticked in
-  Accessibility settings. After rebuilding, remove KeyJaya from that list (– button) and add it
-  again, because macOS treats each build as a new app. If macOS also asks about
-  **Input Monitoring**, allow KeyJaya there too.
-- **Wrong word converted:** it works best on words you just typed. After clicking somewhere,
-  it reads the word before the cursor with ⌥⇧← and copies it, then restores your clipboard.
-- The log is at `~/Library/Logs/KeyJaya.log` (it never records what you type).
-- `build.sh` errors: copy the last lines of Terminal output to Claude.
 
 ## How it works (for when you extend it)
 
@@ -141,13 +173,16 @@ Try it in Notes: type `Krishna`, tap Left Control.
 - `engine/EngineServer.cs`: a small wrapper that feeds requests to KeyJaya's `Core`.
   Requests: `tap <word> [mode]`, `letter <c> [mode]`, `convert <mode> <text>` (mode: `unicode`, `balaram`,
   `plain`, `devanagari`, `bengali`, `itrans`).
+- The app ships one engine per architecture (`Resources/engine/arm64` and `engine/x64`);
+  each slice of the universal app starts its own, so Rosetta is never needed.
 - `engine/Compat.cs`: replaces one Windows-only JSON helper so the original files compile.
 - `engine/VerseSpans.cs`: KeyJaya's `MergeVerseSpans`, copied verbatim (its file also drives
   Word for Windows, which isn't built here).
 - Requests `word <word> <mode> <context> <surface>` and `passage <mode> <text> <surface>` return
   the spelling cycle / converted passage with KeyJaya's italic and roman spans.
-- `build.sh`: compiles the engine from `../src`, bundles `../data`, `../assets` and `../defaults`,
-  and builds the Swift app. Engine changes made for Windows reach the Mac on the next build.
+- `scripts/common.sh`: the shared build steps (engine publish per architecture, universal
+  Swift app, icon, bundle, ad-hoc signing, engine smoke test). Engine changes made for
+  Windows reach the Mac on the next build.
 
 Adding a script shortcut, for example Ctrl+[ → Devanagari, means watching that key in `handleKeyDown`
 and sending `convert devanagari <selected text>` to the engine. The engine part already works.

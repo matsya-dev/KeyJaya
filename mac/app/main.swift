@@ -2,7 +2,7 @@
 //
 // The Mac side only handles keyboard input and text replacement. Every spelling decision
 // comes from KeyJaya's original C# engine (by Matsya Dāsa, github.com/matsya-dev/KeyJaya),
-// which runs as a helper process (Resources/engine/keyjaya-engine) and answers over a pipe.
+// which runs as a helper process (Resources/engine/<arch>/keyjaya-engine) and answers over a pipe.
 //
 // What it does (keys can be changed from the की menu):
 //   • Word key (default: tap Left Control) → convert the word before the caret (Krishna → Kṛṣṇa),
@@ -22,7 +22,15 @@ import Cocoa
 import ApplicationServices
 import ServiceManagement
 
-let appVersion = "0.3.0"
+/// Set from the repository's VERSION file when the app is built.
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+/// The installer carries one self-contained engine per architecture; use the one that
+/// matches the slice of this universal app that is running.
+#if arch(arm64)
+let engineFolder = "engine/arm64"
+#else
+let engineFolder = "engine/x64"
+#endif
 /// Tag stamped on every key event we post, so our own event tap ignores them.
 let syntheticMarker: Int64 = 0x4B4A_4D41
 
@@ -131,7 +139,7 @@ final class Engine {
             return
         }
         let p = Process()
-        p.executableURL = resources.appendingPathComponent("engine/keyjaya-engine")
+        p.executableURL = resources.appendingPathComponent(engineFolder + "/keyjaya-engine")
         p.arguments = [root.path]
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         p.standardInput = inPipe
@@ -508,16 +516,34 @@ enum AXText {
 enum WordScript {
     @discardableResult
     static func run(_ source: String) -> NSAppleEventDescriptor? {
-        onMain { () -> NSAppleEventDescriptor? in
+        if case .success(let result) = execute(source) { return result }
+        return nil
+    }
+
+    /// Runs a script; on failure gives the AppleScript error number (0 when unknown).
+    static func execute(_ source: String) -> Swift.Result<NSAppleEventDescriptor, ScriptError> {
+        onMain { () -> Swift.Result<NSAppleEventDescriptor, ScriptError> in
             var error: NSDictionary?
             let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
             if let error = error {
-                Log.write("Word script failed: \(error[NSAppleScript.errorNumber] ?? "?")")
-                return nil
+                let code = error[NSAppleScript.errorNumber] as? Int ?? 0
+                // Which line failed and Apple's message, never the script's text.
+                var line = 0
+                if let range = (error[NSAppleScript.errorRange] as? NSValue)?.rangeValue,
+                   range.location <= (source as NSString).length {
+                    line = (source as NSString).substring(to: range.location).components(separatedBy: "\n").count
+                }
+                let message = code == -2741 ? " (line \(line) of \(source.components(separatedBy: "\n").count): \(error[NSAppleScript.errorBriefMessage] ?? "")" : ""
+                Log.write("Word script failed: \(code)\(message)")
+                if code == -1743 { Permissions.explainWordAutomation() }
+                return .failure(ScriptError(code: code))
             }
-            return result
+            if let result = result { return .success(result) }
+            return .failure(ScriptError(code: 0))
         }
     }
+
+    struct ScriptError: Error { let code: Int }
 
     static func setItalic(_ on: Bool) -> Bool {
         run("tell application id \"com.microsoft.Word\" to set italic of font object of selection to \(on)") != nil
@@ -552,43 +578,279 @@ enum WordScript {
             case "\"": out += "\\\""
             case "\n", "\r": out += "\\r"            // Word paragraphs are returns
             case "\t": out += "\\t"
-            default: out.unicodeScalars.append(scalar)
+            default:
+                if scalar.value < 0x20 {            // footnote/comment marks, line breaks, cells
+                    out += "\" & my kjChar(\(scalar.value)) & \""
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
             }
         }
         return out + "\""
     }
 
-    /// Replaces text and sets its italics in ONE script, with no keystrokes, so nothing can race:
-    /// either the `oldLength` UTF-16 units before the caret or (nil) the current selection.
-    /// `target` is italic on/off per UTF-16 unit of `text` (nil = leave). Afterwards the caret
-    /// sits after the new text and the typing style is `base`, so nothing leaks onward.
-    @discardableResult
-    static func replace(oldLength: Int?, with text: String, target: [Bool?], base: Bool) -> Bool {
-        var lines = ["tell application id \"com.microsoft.Word\"", "set d to active document"]
-        if let old = oldLength {
-            lines.append("set e to selection end of selection")
-            lines.append("set s to e - \(old)")
-        } else {
-            lines.append("set s to selection start of selection")
-            lines.append("set e to selection end of selection")
-        }
-        lines.append("set content of (create range d start s end e) to \(quoted(text))")
-        var at = 0
-        while at < target.count {
-            guard let want = target[at] else {
-                at += 1
-                continue
+    enum Outcome {
+        case done
+        /// Word refused before running anything (no Automation permission, Word not running):
+        /// nothing changed, so the keyboard method may be used instead.
+        case unavailable
+        /// The document didn't hold the expected text, or the script failed part-way.
+        /// Never retried by typing: that could duplicate or half-apply the edit.
+        case failed
+    }
+
+    /// One text change, in UTF-16 units relative to the start of the old text.
+    struct Edit: Equatable { let start: Int; let end: Int; let text: [UInt16] }
+
+    /// The smallest edits that turn `old` into `new`. Unchanged characters (and anything
+    /// anchored to them: comments, footnote marks, tracked revisions, formatting) are left
+    /// alone. Words are compared one by one when the spacing is the same, so a passage
+    /// becomes one small edit per changed word instead of one big replacement.
+    static func edits(from old: [UInt16], to new: [UInt16]) -> [Edit] {
+        if old == new { return [] }
+        func isSpace(_ u: UInt16) -> Bool { u == 32 || u == 9 || u == 10 || u == 13 || u == 11 }
+        func pieces(_ units: [UInt16]) -> [(start: Int, end: Int, space: Bool)] {
+            var out: [(start: Int, end: Int, space: Bool)] = []
+            var at = 0
+            while at < units.count {
+                let space = isSpace(units[at])
+                var stop = at + 1
+                while stop < units.count, isSpace(units[stop]) == space { stop += 1 }
+                out.append((at, stop, space))
+                at = stop
             }
-            var stop = at + 1
-            while stop < target.count, target[stop] == want { stop += 1 }
-            lines.append("set italic of font object of (create range d start (s + \(at)) end (s + \(stop))) to \(want)")
-            at = stop
+            return out
         }
-        let length = text.utf16.count
-        lines.append("select (create range d start (s + \(length)) end (s + \(length)))")
-        lines.append("set italic of font object of selection to \(base)")
+        func trimmed(_ a: ArraySlice<UInt16>, _ b: ArraySlice<UInt16>, offset: Int) -> Edit? {
+            let a = Array(a), b = Array(b)
+            if a == b { return nil }
+            var head = 0
+            while head < a.count, head < b.count, a[head] == b[head] { head += 1 }
+            var tail = 0
+            while tail < a.count - head, tail < b.count - head, a[a.count - 1 - tail] == b[b.count - 1 - tail] { tail += 1 }
+            // Never split a surrogate pair.
+            if head > 0, head < a.count, UTF16.isTrailSurrogate(a[head]) { head -= 1 }
+            if tail > 0, a.count - tail > 0, UTF16.isTrailSurrogate(a[a.count - tail]) { tail += 1 }
+            return Edit(start: offset + head, end: offset + a.count - tail, text: Array(b[head..<(b.count - tail)]))
+        }
+        let p = pieces(old), q = pieces(new)
+        if p.count == q.count, zip(p, q).allSatisfy({ $0.space == $1.space }),
+           zip(p, q).allSatisfy({ !$0.space || old[$0.start..<$0.end] == new[$1.start..<$1.end] }) {
+            return zip(p, q).compactMap { a, b in
+                a.space ? nil : trimmed(old[a.start..<a.end], new[b.start..<b.end], offset: a.start)
+            }
+        }
+        return trimmed(old[...], new[...], offset: 0).map { [$0] } ?? []
+    }
+
+    /// Word keeps tracked deletions (struck-through text) in the document: they count in
+    /// character positions but not in `content`. These describe where they sit.
+    struct Layout {
+        let start: Int                  // position of the first character of `old`
+        let end: Int                    // position just after the last
+        let positions: [Int]            // document position of each UTF-16 unit of `old`
+    }
+
+    /// Tracked deletions in [from, to) as (start, end) pairs, sorted.
+    private static func deletions(_ list: NSAppleEventDescriptor?) -> [(Int, Int)] {
+        guard let list = list, list.numberOfItems > 0 else { return [] }
+        var out: [(Int, Int)] = []
+        for i in 1...list.numberOfItems {
+            guard let pair = list.atIndex(i), pair.numberOfItems == 2,
+                  let a = pair.atIndex(1)?.int32Value, let b = pair.atIndex(2)?.int32Value, b > a else { continue }
+            out.append((Int(a), Int(b)))
+        }
+        return out.sorted { $0.0 < $1.0 }
+    }
+
+    /// Finds `old` in the document: the `caretUnits` visible units before the caret, or with
+    /// nil the selection. Visible units skip tracked deletions.
+    static func layout(old: String, caretUnits: Int?) -> Swift.Result<Layout, ScriptError> {
+        let count = old.utf16.count
+        let header = ["tell application id \"com.microsoft.Word\"", "set d to active document"]
+        var lines = header
+        if caretUnits != nil {
+            lines += ["set e to selection end of selection", "set s to e"]
+        } else {
+            lines += ["set s to selection start of selection", "set e to selection end of selection"]
+        }
+        lines += ["set a to s - \(count + 2000)", "if a < 0 then set a to 0",
+                  "set out to {}",
+                  "set revs to revisions of d",
+                  "repeat with i from 1 to (count of revs)",
+                  "set rv to item i of revs",
+                  "if revision type of rv is revision delete then",
+                  "set t to text object of rv",
+                  "set p to start of content of t",
+                  "set q to end of content of t",
+                  "if q > a and p < e then set end of out to {p, q}",
+                  "end if", "end repeat",
+                  "return {s, e, out}", "end tell"]
+        let result = execute(lines.joined(separator: "\n"))
+        guard case .success(let list) = result else {
+            if case .failure(let error) = result { return .failure(error) }
+            return .failure(ScriptError(code: 0))
+        }
+        guard list.numberOfItems == 3, let s0 = list.atIndex(1)?.int32Value,
+              let e0 = list.atIndex(2)?.int32Value else { return .failure(ScriptError(code: 9002)) }
+        let dels = deletions(list.atIndex(3))
+        func deleted(_ p: Int) -> (Int, Int)? { dels.first { $0.0 <= p && p < $0.1 } }
+        var start = Int(s0)
+        let end = Int(e0)
+        if caretUnits != nil {
+            // Walk back from the caret over `count` visible units.
+            var p = end, seen = 0
+            while seen < count, p > 0 {
+                p -= 1
+                if let del = deleted(p) { p = del.0; continue }
+                seen += 1
+            }
+            guard seen == count else { return .failure(ScriptError(code: 9001)) }
+            start = p
+        }
+        var positions: [Int] = []
+        var p = start
+        while positions.count < count, p < end {
+            if let del = deleted(p) { p = del.1; continue }
+            positions.append(p)
+            p += 1
+        }
+        guard positions.count == count else { return .failure(ScriptError(code: 9001)) }
+        return .success(Layout(start: start, end: end, positions: positions))
+    }
+
+    /// Changes `old` (the `oldLength` units before the caret, or with nil the current
+    /// selection) into `text`, without keystrokes:
+    /// 1. checks that the document really holds `old` there (otherwise changes nothing);
+    /// 2. sets italics on the characters that stay, only where `target` asks and they differ;
+    /// 3. rewrites only the characters whose spelling changes (none if only italics change),
+    ///    then sets the italics of what was inserted;
+    /// 4. leaves the caret after the text with typing style `base`, so nothing leaks onward.
+    /// Works with Track Changes on: deleted text stays in Word's positions, so positions come
+    /// from Word's own list of deletions rather than from counting characters.
+    static func replace(old: String, oldLength: Int?, with text: String, target: [Bool?], base: Bool) -> Outcome {
+        let oldUnits = Array(old.utf16), newUnits = Array(text.utf16)
+        let changes = edits(from: oldUnits, to: newUnits)
+        // A footnote, comment or field mark inside a changed stretch would be rewritten as
+        // plain text, losing it: leave such text alone.
+        if changes.contains(where: { edit in oldUnits[edit.start..<edit.end].contains { $0 < 0x20 && $0 != 9 } }) {
+            Log.write("Word: change would touch a footnote/comment mark; left unchanged")
+            return .failed
+        }
+        let layout: Layout
+        switch self.layout(old: old, caretUnits: oldLength) {
+        case .success(let found): layout = found
+        case .failure(let error): return outcome(error)
+        }
+        let pos = layout.positions
+        func position(at k: Int) -> Int {       // position of old unit k (k == count: just after)
+            k < pos.count ? pos[k] : (pos.last.map { $0 + 1 } ?? layout.start)
+        }
+        // Helpers outside the tell block, where Word's terminology can't clash with
+        // AppleScript's own (e.g. "punctuation"): kjChar builds control characters for
+        // quoted(); kjSame compares text exactly (case, accents, spacing all count).
+        var lines = ["on kjChar(n)", "return character id n", "end kjChar",
+                     "on kjSame(a, b)", "considering case, diacriticals, hyphens, punctuation and white space",
+                     "return a is b", "end considering", "end kjSame",
+                     "tell application id \"com.microsoft.Word\"", "set d to active document"]
+        if oldLength != nil {
+            lines.append("if selection end of selection is not \(layout.end) then error \"KeyJaya: caret moved\" number 9001")
+        }
+        lines.append("if not my kjSame(content of (create range d start \(layout.start) end \(layout.end)), \(quoted(old))) then error \"KeyJaya: text changed\" number 9001")
+        lines.append("set fe to (end of content of (text object of d)) - \(layout.end)")
+
+        // Italics on characters that stay: map new units outside the edits to old units.
+        var keep: [(old: Int, want: Bool)] = []
+        var newAt = 0, oldAt = 0
+        for edit in changes {
+            while oldAt < edit.start {
+                if newAt < target.count, let want = target[newAt] { keep.append((oldAt, want)) }
+                newAt += 1; oldAt += 1
+            }
+            newAt += edit.text.count
+            oldAt = edit.end
+        }
+        while oldAt < oldUnits.count {
+            if newAt < target.count, let want = target[newAt] { keep.append((oldAt, want)) }
+            newAt += 1; oldAt += 1
+        }
+        var i = 0
+        while i < keep.count {               // runs of adjacent positions with the same wish
+            var j = i + 1
+            while j < keep.count, keep[j].want == keep[i].want,
+                  pos[keep[j].old] == pos[keep[j - 1].old] + 1 { j += 1 }
+            let a = pos[keep[i].old], b = pos[keep[j - 1].old] + 1, want = keep[i].want
+            lines.append("set r to create range d start \(a) end \(b)")
+            lines.append("if italic of font object of r is not \(want) then set italic of font object of r to \(want)")
+            i = j
+        }
+
+        // Spelling edits, back to front so earlier positions stay valid.
+        var shift = 0                        // new-text offset of each edit's insertion
+        var insertAt: [Int] = []
+        for edit in changes {
+            insertAt.append(edit.start + shift)
+            shift += edit.text.count - (edit.end - edit.start)
+        }
+        for (index, edit) in changes.enumerated().reversed() {
+            let a = position(at: edit.start)
+            let b = edit.end > edit.start ? pos[edit.end - 1] + 1 : a
+            let inserted = String(decoding: edit.text, as: UTF16.self)
+            lines.append("set content of (create range d start \(a) end \(b)) to \(quoted(inserted))")
+            guard !edit.text.isEmpty else { continue }
+            // Word may put the new text before or after the struck-through old text: find it.
+            let n = edit.text.count
+            lines.append("set q to \(a)")
+            lines.append("repeat \(b - a + 2) times")
+            lines.append("if my kjSame(content of (create range d start q end (q + \(n))), \(quoted(inserted))) then exit repeat")
+            lines.append("set q to q + 1")
+            lines.append("end repeat")
+            lines.append("if not my kjSame(content of (create range d start q end (q + \(n))), \(quoted(inserted))) then error \"KeyJaya: inserted text not found\" number 9003")
+            var k = 0
+            while k < n {
+                let unit = insertAt[index] + k
+                guard unit < target.count, let want = target[unit] else { k += 1; continue }
+                var stop = k + 1
+                while stop < n, insertAt[index] + stop < target.count, target[insertAt[index] + stop] == want { stop += 1 }
+                lines.append("set r to create range d start (q + \(k)) end (q + \(stop))")
+                lines.append("if italic of font object of r is not \(want) then set italic of font object of r to \(want)")
+                k = stop
+            }
+        }
+
+        // Caret after the text: the distance to the end of the document hasn't changed.
+        lines.append("set c to (end of content of (text object of d)) - fe")
+        lines.append("select (create range d start c end c)")
+        lines.append("if italic of font object of selection is not \(base) then set italic of font object of selection to \(base)")
         lines.append("end tell")
-        return run(lines.joined(separator: "\n")) != nil
+        switch execute(lines.joined(separator: "\n")) {
+        case .success: return .done
+        case .failure(let error): return outcome(error)
+        }
+    }
+
+    /// -1743: not allowed to control Word; -600/-609: Word not running. Nothing ran then.
+    private static func outcome(_ error: ScriptError) -> Outcome {
+        [-1743, -600, -609].contains(error.code) ? .unavailable : .failed
+    }
+
+    /// Length of Word's selection in UTF-16 units (0 at a caret); nil if Word didn't answer.
+    static func selectionLength() -> Int? {
+        guard let value = run("tell application id \"com.microsoft.Word\" to get (selection end of selection) - (selection start of selection)") else {
+            return nil
+        }
+        return Int(value.int32Value)
+    }
+
+    /// The selection's start, end and visible text as Word stores it (paragraphs as returns,
+    /// footnote/comment marks as control characters; tracked deletions left out).
+    static func selection() -> (start: Int, end: Int, text: String)? {
+        guard let list = run("tell application id \"com.microsoft.Word\" to get {selection start of selection, selection end of selection, content of selection}"),
+              list.numberOfItems == 3,
+              let start = list.atIndex(1)?.int32Value, let end = list.atIndex(2)?.int32Value,
+              let text = list.atIndex(3)?.stringValue,
+              end > start, !text.isEmpty else { return nil }
+        return (Int(start), Int(end), text)
     }
 
     /// Sets italic on/off for each (start, end, italic) range in one script.
@@ -1366,9 +1628,9 @@ final class Controller {
         worker.async {
             var back = conversion
             if back.kind == .word, back.origin >= 0 { back.index = back.origin }
-            self.replace(old: conversion.inserted, with: conversion.original,
-                         model: back.kind == .word ? back.wanted : nil, style: conversion.style)
-            self.finish(buffer: restored, last: nil)
+            let undone = self.replace(old: conversion.inserted, with: conversion.original,
+                                      model: back.kind == .word ? back.wanted : nil, style: conversion.style)
+            self.finish(buffer: undone ? restored : nil, last: nil)
         }
     }
 
@@ -1402,18 +1664,27 @@ final class Controller {
         Spelling.learn(conversion.choices[conversion.index])
     }
 
-    private func replace(old: String, with new: String, model: [Bool]?, style: StyleState?) {
+    /// Returns false when nothing was changed (Word refused or didn't hold the expected text).
+    @discardableResult
+    private func replace(old: String, with new: String, model: [Bool]?, style: StyleState?) -> Bool {
         guard let style = style, let model = model, model.count == new.utf16.count else {
             Keys.backspace(old.count)
             Keys.type(new)
-            return
+            return true
         }
         let base = style.base
         if case .word = style.styler.method {
             _ = WordScript.settledEnd()          // let Word finish taking the user's typing
-            if WordScript.replace(oldLength: old.utf16.count, with: new, target: model.map { Optional($0) }, base: base) {
+            switch WordScript.replace(old: old, oldLength: old.utf16.count, with: new,
+                                      target: model.map { Optional($0) }, base: base) {
+            case .done:
                 style.current = model
-                return
+                return true
+            case .failed:
+                NSSound.beep()
+                return false
+            case .unavailable:
+                break                            // nothing ran: convert by typing, without Word italics
             }
         }
         let oldUnits = old.utf16.count
@@ -1428,6 +1699,7 @@ final class Controller {
             style.styler.continueTyping(base: base, lastCharacterItalic: last)
         }
         style.current = model
+        return true
     }
 
     private func performTap(typed: String, current: Conversion?, mode: String, italicize: Bool) {
@@ -1444,7 +1716,10 @@ final class Controller {
             conversion.index = (conversion.index + 1) % conversion.choices.count
             let new = conversion.inserted
             learn(conversion)
-            replace(old: old, with: new, model: conversion.wanted, style: conversion.style)
+            guard replace(old: old, with: new, model: conversion.wanted, style: conversion.style) else {
+                finish(buffer: nil, last: nil)
+                return
+            }
             finish(buffer: String(typed.dropLast(old.count)) + new, last: conversion)
             return
         }
@@ -1466,7 +1741,10 @@ final class Controller {
             if surface == .rich { conversion.style = StyleState.capture(bundle: bundle, original: original) }
             let new = conversion.inserted
             learn(conversion)
-            replace(old: original, with: new, model: conversion.wanted, style: conversion.style)
+            guard replace(old: original, with: new, model: conversion.wanted, style: conversion.style) else {
+                finish(buffer: nil, last: nil)
+                return
+            }
             finish(buffer: String(typed.dropLast(original.count)) + new, last: conversion)
             return
         }
@@ -1500,7 +1778,11 @@ final class Controller {
             }
         }
 
-        let selection = AX.selectionLength()
+        // Word doesn't report its selection through Accessibility; ask Word itself (only when
+        // italics are on, so plain conversions never need the Automation permission).
+        let selection = bundle == Editors.word && surface == .rich
+            ? WordScript.selectionLength() ?? AX.selectionLength()
+            : AX.selectionLength()
         let mayHaveSelection = selection.map { $0 > 0 } ?? !Controller.lineCopyingApps.contains(bundle)
 
         if mayHaveSelection, let selected = Clipboard.copySelection(), !selected.isEmpty {
@@ -1527,7 +1809,9 @@ final class Controller {
         }
         if surface == .rich { conversion.style = StyleState.capture(bundle: bundle, original: grabbed) }
         learn(conversion)
-        replace(old: grabbed, with: conversion.inserted, model: conversion.wanted, style: conversion.style)
+        guard replace(old: grabbed, with: conversion.inserted, model: conversion.wanted, style: conversion.style) else {
+            return ("", nil)
+        }
         return (conversion.inserted, conversion)
     }
 
@@ -1543,8 +1827,34 @@ final class Controller {
                 usleep(20000)
                 if surface == .rich { conversion.style = StyleState.capture(bundle: bundle, original: text) }
                 learn(conversion)
-                replace(old: text, with: conversion.inserted, model: conversion.wanted, style: conversion.style)
+                guard replace(old: text, with: conversion.inserted, model: conversion.wanted, style: conversion.style) else {
+                    return ("", nil)
+                }
                 return (conversion.inserted, conversion)
+            }
+        }
+
+        // A passage in Word with italics on: convert Word's own text (so offsets match its
+        // footnote and comment marks) and edit only what changes, never by pasting.
+        if surface == .rich, bundle == Editors.word,
+           let selected = WordScript.selection() {
+            guard let result = engine.requestObject(["passage", mode, selected.text, surface.rawValue, ""]),
+                  var converted = result["text"] as? String else { return ("", nil) }
+            // The engine writes paragraph breaks as \n; Word stores them as returns.
+            converted = String(converted.map { $0 == "\n" ? "\r" : $0 })
+            let units = converted.utf16.count
+            var target = [Bool?](repeating: nil, count: units)
+            for span in StyleSpan.parse(result["spans"]) {
+                let end = min(units, span.start + span.length)
+                guard span.start >= 0, span.start < end else { continue }
+                for unit in span.start..<end { target[unit] = span.italic }
+            }
+            switch WordScript.replace(old: selected.text, oldLength: nil, with: converted, target: target, base: false) {
+            case .done: return ("", nil)
+            case .failed:
+                NSSound.beep()
+                return ("", nil)
+            case .unavailable: break             // nothing ran: fall through to the plain method
             }
         }
 
@@ -1553,18 +1863,6 @@ final class Controller {
               let converted = result["text"] as? String else { return ("", nil) }
         let spans = StyleSpan.parse(result["spans"])
         let styler = surface == .rich && !spans.isEmpty ? Styler.detect(bundle: bundle) : nil
-        if let styler = styler, case .word = styler.method {
-            let units = converted.utf16.count
-            var target = [Bool?](repeating: nil, count: units)
-            for span in spans {
-                let end = min(units, span.start + span.length)
-                guard span.start >= 0, span.start < end else { continue }
-                for unit in span.start..<end { target[unit] = span.italic }
-            }
-            if WordScript.replace(oldLength: nil, with: converted, target: target, base: false) {
-                return ("", nil)
-            }
-        }
         if converted != text || styler?.usesKeyboard == true {
             // Pasting plain text also gives the keyboard method a known starting style.
             Clipboard.set(converted)
@@ -1640,15 +1938,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         controller.engine.start()
 
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
         startTapWhenAllowed()
+        Onboarding.showIfNeeded()
 
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
             controller.forgetContext()
         }
-        Log.write("KeyJaya for Mac \(appVersion) launched")
+        Log.write("KeyJaya \(appVersion) launched")
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -1673,11 +1970,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
-        let header = NSMenuItem(title: "KeyJaya for Mac \(appVersion)", action: nil, keyEquivalent: "")
+        let header = NSMenuItem(title: "KeyJaya \(appVersion)", action: nil, keyEquivalent: "")
         header.isEnabled = false
         engineLine.isEnabled = false
         permissionLine.target = self
-        permissionLine.action = #selector(openAccessibility)
+        permissionLine.action = #selector(showWelcome)
         permissionLine.isHidden = true
         pauseItem.target = self
         pauseItem.action = #selector(togglePause)
@@ -1689,6 +1986,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(permissionLine)
         menu.addItem(.separator())
         menu.addItem(item("Quick Guide", #selector(showGuide)))
+        menu.addItem(item("Welcome & Setup…", #selector(showWelcome)))
         menu.addItem(.separator())
         wordKeyLine.isEnabled = false
         letterKeyLine.isEnabled = false
@@ -1791,9 +2089,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openAccessibility() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+        Permissions.openAccessibility()
+    }
+
+    @objc private func showWelcome() {
+        Onboarding.show()
     }
 
     @objc private func editAbbreviations() {
@@ -1947,6 +2247,200 @@ final class KeysWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         controller.cancelRecording()
         recording = nil
+    }
+}
+
+// MARK: - Permissions and first-launch welcome
+
+enum Permissions {
+    private static var promptedThisLaunch = false
+    private static var explainedWord = false
+
+    static func openAccessibility() {
+        // The first time, let macOS add KeyJaya to the Accessibility list (its own prompt has
+        // an "Open System Settings" button). After that, open the list directly.
+        if !AXIsProcessTrusted() && !promptedThisLaunch {
+            promptedThisLaunch = true
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+            return
+        }
+        Permissions.open("Privacy_Accessibility")
+    }
+
+    static func open(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Shown once per launch, only when Word refuses KeyJaya's italics request.
+    static func explainWordAutomation() {
+        guard !explainedWord else { return }
+        explainedWord = true
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Allow KeyJaya to format text in Word"
+            alert.informativeText = """
+            KeyJaya sets italics in Microsoft Word through Automation, and macOS has blocked it.
+
+            Open System Settings → Privacy & Security → Automation, find KeyJaya, and turn on Microsoft Word. Conversions still work without it, just without italics in Word.
+            """
+            alert.addButton(withTitle: "Open Automation Settings")
+            alert.addButton(withTitle: "Not Now")
+            if alert.runModal() == .alertFirstButtonReturn { Permissions.open("Privacy_Automation") }
+        }
+    }
+}
+
+final class Onboarding: NSObject, NSWindowDelegate {
+    private static var current: Onboarding?
+    private static let completedKey = "onboardingCompleted"
+
+    /// First launch, or whenever KeyJaya can't read keys (e.g. after an update reset the approval).
+    static func showIfNeeded() {
+        if !UserDefaults.standard.bool(forKey: completedKey) || !AXIsProcessTrusted() { show() }
+    }
+
+    static func show() {
+        if current == nil { current = Onboarding() }
+        current?.present()
+    }
+
+    private let window: NSWindow
+    private let status = NSTextField(labelWithString: "")
+    private let grantButton = NSButton(title: "Open Accessibility Settings", target: nil, action: nil)
+    private let loginBox = NSButton(checkboxWithTitle: "Start KeyJaya when I log in", target: nil, action: nil)
+    private let tryText = NSTextField(wrappingLabelWithString: "")
+    private var timer: Timer?
+
+    private override init() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 520),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init()
+        window.title = "Welcome to KeyJaya"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+
+        let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
+        icon.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        let title = NSTextField(labelWithString: "Welcome to KeyJaya")
+        title.font = .boldSystemFont(ofSize: 20)
+        let subtitle = NSTextField(labelWithString: "Kṛṣṇa is in Ctrl.")
+        subtitle.textColor = .secondaryLabelColor
+        let titles = NSStackView(views: [title, subtitle])
+        titles.orientation = .vertical
+        titles.alignment = .leading
+        titles.spacing = 2
+        let header = NSStackView(views: [icon, titles])
+        header.spacing = 14
+
+        let menuBar = Onboarding.wrapping(
+            "KeyJaya lives in the menu bar: look for की near the clock at the top right of your screen. Click it for settings, the Quick Guide and this window.")
+
+        let step1 = Onboarding.heading("1. Allow KeyJaya to use the keyboard")
+        let why = Onboarding.wrapping(
+            "To convert a word, KeyJaya needs to see the keys you press and type the result. macOS asks you to approve that under Privacy & Security → Accessibility. KeyJaya does not save or send what you type.")
+        grantButton.target = self
+        grantButton.action = #selector(grant)
+        grantButton.bezelStyle = .rounded
+        let hint = Onboarding.wrapping(
+            "Already switched on but still waiting? Switch KeyJaya off and on again. If that doesn't help (common after an update), select KeyJaya in the list, click –, then click the button above again.")
+        hint.textColor = .secondaryLabelColor
+        hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+
+        let step2 = Onboarding.heading("2. Try it")
+        loginBox.target = self
+        loginBox.action = #selector(toggleLogin)
+        let done = NSButton(title: "Done", target: self, action: #selector(finish))
+        done.bezelStyle = .rounded
+        done.keyEquivalent = "\r"
+
+        let stack = NSStackView(views: [header, menuBar, step1, why, grantButton, status, hint,
+                                        step2, tryText, loginBox, done])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.setCustomSpacing(18, after: header)
+        stack.setCustomSpacing(18, after: menuBar)
+        stack.setCustomSpacing(18, after: hint)
+        stack.setCustomSpacing(18, after: loginBox)
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        for label in [menuBar, why, hint, tryText] { label.preferredMaxLayoutWidth = 472 }
+        let content = NSView()
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            content.widthAnchor.constraint(equalToConstant: 520)])
+        window.contentView = content
+    }
+
+    private static func heading(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = .boldSystemFont(ofSize: 14)
+        return label
+    }
+
+    private static func wrapping(_ text: String) -> NSTextField {
+        NSTextField(wrappingLabelWithString: text)
+    }
+
+    private func present() {
+        refresh()
+        if timer == nil {
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        }
+        window.center()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func refresh() {
+        let allowed = AXIsProcessTrusted()
+        status.stringValue = allowed
+            ? "✓ Allowed. KeyJaya is ready."
+            : "Waiting for permission… turn on KeyJaya in the Accessibility list."
+        status.textColor = allowed ? .systemGreen : .secondaryLabelColor
+        grantButton.isEnabled = !allowed
+        let key = controller.currentSettings.wordKey.title
+        tryText.stringValue = "Open any app you type in, such as Notes, TextEdit or Word. Type Krishna, then tap \(key): it becomes Kṛṣṇa. Tap again to see other spellings; Backspace puts the original back."
+        loginBox.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    @objc private func grant() {
+        Permissions.openAccessibility()
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            if loginBox.state == .on {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            Log.write("login item change failed: \(error)")
+        }
+        refresh()
+    }
+
+    @objc private func finish() {
+        window.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        timer?.invalidate()
+        timer = nil
+        // Only finished once KeyJaya can actually work; otherwise it returns next launch.
+        if AXIsProcessTrusted() { UserDefaults.standard.set(true, forKey: Onboarding.completedKey) }
     }
 }
 
