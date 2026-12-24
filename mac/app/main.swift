@@ -533,7 +533,7 @@ enum WordScript {
                    range.location <= (source as NSString).length {
                     line = (source as NSString).substring(to: range.location).components(separatedBy: "\n").count
                 }
-                let message = code == -2741 ? " (line \(line) of \(source.components(separatedBy: "\n").count): \(error[NSAppleScript.errorBriefMessage] ?? "")" : ""
+                let message = " (line \(line) of \(source.components(separatedBy: "\n").count))"
                 Log.write("Word script failed: \(code)\(message)")
                 if code == -1743 { Permissions.explainWordAutomation() }
                 return .failure(ScriptError(code: code))
@@ -676,7 +676,11 @@ enum WordScript {
         }
         lines += ["set a to s - \(count + 2000)", "if a < 0 then set a to 0",
                   "set out to {}",
+                  // Word errors (-1728) instead of answering {} when there are no revisions.
+                  "set revs to {}",
+                  "try",
                   "set revs to revisions of d",
+                  "end try",
                   "repeat with i from 1 to (count of revs)",
                   "set rv to item i of revs",
                   "if revision type of rv is revision delete then",
@@ -801,10 +805,13 @@ enum WordScript {
             // Word may put the new text before or after the struck-through old text: find it.
             let n = edit.text.count
             lines.append("set q to \(a)")
+            lines.append("set lim to end of content of (text object of d)")
             lines.append("repeat \(b - a + 2) times")
+            lines.append("if q + \(n) > lim then exit repeat")
             lines.append("if my kjSame(content of (create range d start q end (q + \(n))), \(quoted(inserted))) then exit repeat")
             lines.append("set q to q + 1")
             lines.append("end repeat")
+            lines.append("if q + \(n) > lim then error \"KeyJaya: inserted text not found\" number 9003")
             lines.append("if not my kjSame(content of (create range d start q end (q + \(n))), \(quoted(inserted))) then error \"KeyJaya: inserted text not found\" number 9003")
             var k = 0
             while k < n {
@@ -819,7 +826,12 @@ enum WordScript {
         }
 
         // Caret after the text: the distance to the end of the document hasn't changed.
-        lines.append("set c to (end of content of (text object of d)) - fe")
+        // A selection can end after the document's final paragraph mark, where Word can't
+        // place a caret: stop just before it.
+        lines.append("set lim to end of content of (text object of d)")
+        lines.append("set c to lim - fe")
+        lines.append("if c > lim - 1 then set c to lim - 1")
+        lines.append("if c < 0 then set c to 0")
         lines.append("select (create range d start c end c)")
         lines.append("if italic of font object of selection is not \(base) then set italic of font object of selection to \(base)")
         lines.append("end tell")
