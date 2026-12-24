@@ -48,20 +48,31 @@ Trash. Your settings stay in `~/Library/Application Support/KeyJaya` and
 | Select a passage, tap Left Control | every Sanskrit word converted, English left alone |
 | Type `a`, press **`** (backtick) | `ā` (press again to cycle: `s` → `ṣ` → `ś` → `s`) |
 | **Delete** right after a conversion | puts the original back |
+| Select text, press **⌃[** / **⌃]** | Sanskrit Devanagari `कृष्ण` / Bengali `কৃষ্ণ` |
+| Select text, press **⌃\\** | ITRANS `kRShNa` (or Hindi Devanagari, see the menu) |
+| Select text, press **⌃.** / **⌃,** / **⌃/** | Unicode `kṛṣṇa` / Balarama `kåñëa` / plain `krsna`, from any of these (Balarama → Unicode works too) |
+| Nothing selected, press one of those keys | converts what you copied and inserts it at the cursor |
+| Type `teh ` or `dont ` | `the `, `don’t ` (autocorrect and contractions, like Windows) |
 
 Tap Control **before** typing the space after the word: a trailing space means "nothing to convert".
 
 ### Settings (in the की menu)
 
-- **Encoding:** Unicode / IAST (`kṛṣṇa`) or Balarama / Legacy (`kåñëa`). Words, letters,
-  abbreviations, verses and selections all follow it.
-- **Customize Keys…:** click the word-key or letter-key box and press whatever you want:
+- **Encoding:** Automatic (the default: Balarama in Balarama fonts such as Balaram or ScaTimes,
+  Unicode everywhere else, from `font-encoding.tsv` like Windows), Unicode / IAST (`kṛṣṇa`),
+  Balarama / Legacy (`kåñëa`) or Plain. Words, letters, abbreviations and verses follow it.
+- **Customize Keys…:** click any of the eight boxes (word, letter and the six output keys) and press whatever you want:
   a modifier tapped by itself (Left/Right Control, Option, Command, Shift, or Fn), a single key
   such as `` ` `` or F5, or a shortcut such as ⌃Space or ⌥⌘K. Esc cancels; **Restore Defaults**
-  goes back to Left Control (word) and `` ` `` (letter). Plain letters, digits and Space are
+  goes back to Left Control (word), `` ` `` (letter) and ⌃. ⌃, ⌃/ ⌃\\ ⌃[ ⌃]. Plain letters, digits and Space are
   refused because you need them for typing. The current keys are shown in the की menu.
 
 - **Auto-italicize conversions** (on by default): see below.
+- **Autocorrect spelling** / **Automatic contractions** (on by default): fix a word when you
+  type the space or punctuation after it. KeyJaya first checks the word is really there (so it
+  never doubles up with Word's or macOS's own autocorrect) and skips terminals and code editors.
+  Delete keeps its normal meaning afterwards.
+- **ITRANS key gives:** ITRANS (`kRShNa`) or Hindi Devanagari.
 - **Add converted words to the spelling dictionary** (on by default): teaches macOS each
   converted spelling (like "Learn Spelling"), so autocorrect stops turning *bhakti* into
   "Bhakti" and the red underlines go away. Words go to `~/Library/Spelling/LocalDictionary`.
@@ -104,13 +115,12 @@ Turn **Auto-italicize conversions** off to get plain conversions everywhere.
 ## The की menu
 
 - **Quick Guide**: the shortcuts above. **Welcome & Setup…**: the first-launch window.
-- **Customize Keys…**, **Encoding**, **Auto-italicize conversions**, spelling dictionary.
+- **Customize Keys…**, **Encoding**, **Auto-italicize conversions**, spelling dictionary,
+  autocorrect, contractions, **ITRANS key gives**.
 - **Edit Abbreviations…**: opens KeyJaya's abbreviation file. Save, then choose **Reload Engine**.
 - **Pause KeyJaya** / **Start at Login** / **Quit**.
 
-Not on the Mac yet: the script shortcuts (plain Roman, ITRANS, Devanagari, Bengali), automatic
-font detection for the encoding, autocorrect and contractions, and italics in InDesign. The
-engine already supports script conversion, so those are the natural next steps.
+Not on the Mac yet: italics in InDesign and the Word shortcut-conflict check.
 
 ## If something's off
 
@@ -154,7 +164,7 @@ A manual run can also attach to an existing release tag.
 
 `./test.sh` runs KeyJaya's own Windows italics and style suites (ControlItalicTests,
 BookStyleTests, NameExceptionTests, about 1,500 checks, unchanged) against the Mac engine
-build, plus `tests/MacEngineTests.cs` for the Mac word/passage requests (121 checks).
+build, plus `tests/MacEngineTests.cs` for the Mac word/passage requests (135 checks).
 Needs only the .NET SDK.
 
 
@@ -184,8 +194,9 @@ Needs only the .NET SDK.
   Swift app, icon, bundle, ad-hoc signing, engine smoke test). Engine changes made for
   Windows reach the Mac on the next build.
 
-Adding a script shortcut, for example Ctrl+[ → Devanagari, means watching that key in `handleKeyDown`
-and sending `convert devanagari <selected text>` to the engine. The engine part already works.
+- More requests: `script <mode> <text> <surface>` (the output keys, via `ConvertSource`),
+  `correct <word + ending>` (autocorrect), `corrections`, `language` (ITRANS or Hindi) and
+  `font <names>` (Encoding: Automatic). See the top of `engine/EngineServer.cs`.
 
 ## Credits and license
 

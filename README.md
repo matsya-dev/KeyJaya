@@ -50,12 +50,12 @@ need developer tools, Python, Homebrew or .NET. [User guide](docs/USER_GUIDE.md)
 ## What you can do
 
 - Add diacritics to a letter, word, or selection, and cycle through spelling variations.
-- Convert scripts between Roman, Devanagari, and Bengali (Windows).
+- Convert scripts between Roman, Devanagari, and Bengali.
 - Insert scripture verses and translations.
 - Expand text from short abbreviations to full diacriticized text.
 - Italicize Sanskrit and Bengali terms automatically, following BBT/BVT style.
 - Add your own abbreviations and customize the keyboard shortcuts.
-- Auto-correct common English typing mistakes and auto-insert apostrophes to contractions (Windows).
+- Auto-correct common English typing mistakes and auto-insert apostrophes to contractions.
 - Check Word shortcut conflicts from Customize shortcuts without changing Word's assignments (Windows).
 
 ## Get started
@@ -109,9 +109,9 @@ More in the [Mac guide](mac/README.md).
 | Convert or cycle a word, abbreviation, verse, number, or selection | Left Ctrl tap | Left Control tap |
 | Diacritic on one letter | &#96; (Backtick) | &#96; (Backtick) |
 | Undo a conversion | Backspace right after | Delete right after |
-| Unicode / Balarama output | `Ctrl+.` / `Ctrl+,` | **Encoding** in the की menu |
-| Plain Roman, ITRANS, Devanagari, Bengali | `Ctrl+/`, `Ctrl+\`, `Ctrl+[`, `Ctrl+]` | not yet |
-| Change shortcuts | Tray → **Customize shortcuts…** (all eight) | की → **Customize Keys…** (word and letter keys) |
+| Selection to Unicode / Balarama | `Ctrl+.` / `Ctrl+,` | `⌃.` / `⌃,` |
+| Selection to plain Roman, ITRANS, Devanagari, Bengali | `Ctrl+/`, `Ctrl+\`, `Ctrl+[`, `Ctrl+]` | `⌃/`, `⌃\`, `⌃[`, `⌃]` |
+| Change shortcuts | Tray → **Customize shortcuts…** (all eight) | की → **Customize Keys…** (all eight) |
 
 ## Windows and macOS compared
 
@@ -119,12 +119,12 @@ More in the [Mac guide](mac/README.md).
 | --- | --- | --- |
 | Letter, word and selection conversion, spelling cycle, undo | ✓ | ✓ |
 | Abbreviations, scripture verses and translations, numbers | ✓ | ✓ |
-| Unicode / Balarama (Legacy) output | ✓, or detected from the font | ✓, chosen in the menu |
-| Plain Roman, ITRANS, Devanagari and Bengali shortcuts | ✓ | not yet |
+| Unicode / Balarama (Legacy) output | ✓, or detected from the font | ✓, or detected from the font |
+| Plain Roman, ITRANS, Devanagari and Bengali shortcuts | ✓ | ✓ |
 | Automatic BBT/BVT italics | ✓ | ✓ (TextEdit, Notes, Pages, Word, Google Docs, Markdown editors) |
-| Autocorrect and automatic contractions | ✓ | not yet |
+| Autocorrect and automatic contractions | ✓ | ✓ (not in terminals and code editors) |
 | Add or edit abbreviations | built-in editor | opens the abbreviation file |
-| Customizable keys | all eight actions | word and letter keys |
+| Customizable keys | all eight actions | all eight actions |
 | Word shortcut conflict check | ✓ | — |
 | Start at sign-in, pause | ✓ | ✓ |
 | Installer | `KeyJaya-Setup-v….exe` | `KeyJaya-Setup.pkg` (universal) |

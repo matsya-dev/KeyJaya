@@ -18,6 +18,16 @@
 //   passage<TAB>mode<TAB>text<TAB>surface<TAB>prefix
 //                         -> a selected passage: {"text":converted,"spans":[..]} under the
 //                            BBT/BVT passage policy (loanwords roman, names by context, titles).
+//   script<TAB>mode<TAB>text<TAB>surface<TAB>prefix
+//                         -> the Windows output shortcuts (Ctrl+. , / \ [ ]): converts from any
+//                            source encoding with ConvertSource; mode unicode, balaram, plain,
+//                            itrans (Hindi Devanagari when the ITRANS key is set to Hindi),
+//                            devanagari or bengali. Same {"text","spans"} as passage.
+//   language[<TAB>sanskrit|hindi] -> what the ITRANS key produces (sets it when given)
+//   correct<TAB>text      -> autocorrect/contraction for a word just finished with a space or
+//                            punctuation (text ends with that character): [replacement] or []
+//   corrections[<TAB>spelling<TAB>contractions] -> ["true"|"false", "true"|"false"] (sets when given)
+//   font<TAB>name...      -> ["unicode"|"balaram"] from font-encoding.tsv; [] if a font to ignore
 //   ping                  -> ["pong"]
 // Every response is one line of JSON: an array of strings (empty = nothing to do) or an object.
 // Italic/roman decisions all come from KeyJaya's own engine (ControlItalics.cs, Core.cs,
@@ -37,6 +47,8 @@ static class EngineServer
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    static FontEncoding fonts = new FontEncoding(null);
+
     static int Main(string[] args)
     {
         if (args.Length < 1)
@@ -55,6 +67,7 @@ static class EngineServer
             Console.Error.WriteLine("engine failed to load: " + e.Message);
             return 1;
         }
+        fonts = new FontEncoding(args[0]);
         Console.Error.WriteLine("engine ready " + KeyJaya.Version.Current);
 
         string line;
@@ -114,6 +127,37 @@ static class EngineServer
                 return WordPlan(core, Unescape(f[1]), Mode(f, 2), f.Length > 3 ? Unescape(f[3]) : null, f.Length > 4 ? f[4] : "plain");
             case "passage":
                 return Passage(core, f[1], Unescape(f[2]), f.Length > 3 ? f[3] : "plain", f.Length > 4 ? Unescape(f[4]) : "");
+            case "script":
+                return Script(core, f[1], Unescape(f[2]), f.Length > 3 ? f[3] : "plain", f.Length > 4 ? Unescape(f[4]) : "");
+            case "language":
+                if (f.Length > 1 && (f[1] == "sanskrit" || f[1] == "hindi"))
+                    core.ScriptOptions.SetLanguage(f[1]);
+                return new[] { core.ScriptOptions.Language };
+            case "correct":
+            {
+                string corrected = f.Length > 1 ? core.CorrectCompletedWord(Unescape(f[1])) : null;
+                return corrected == null ? new string[0] : new[] { corrected };
+            }
+            case "corrections":
+                if (f.Length > 2)
+                    core.AutomaticCorrections.Set(f[1] == "true", f[2] == "true");
+                return new[] { core.AutomaticCorrections.Spelling ? "true" : "false", core.AutomaticCorrections.Contractions ? "true" : "false" };
+            case "font":
+            {
+                // Any listed name (family, full name, PostScript name) that maps decides.
+                string found = "unicode";
+                for (int i = 1; i < f.Length; i++)
+                {
+                    if (string.IsNullOrWhiteSpace(f[i]))
+                        continue;
+                    string mode = fonts.Resolve(f[i]);
+                    if (mode == null)
+                        return new string[0];
+                    if (mode == "balaram")
+                        found = "balaram";
+                }
+                return new[] { found };
+            }
             case "convert":
             {
                 string text = Unescape(f[2]);
@@ -237,6 +281,21 @@ static class EngineServer
     public static PassageResult Passage(Core core, string mode, string text, string surface, string prefix)
     {
         string output = core.ConvertHighlighted(text, mode) ?? text;
+        bool format = (surface == "rich" || surface == "markdown") && Core.AutomaticItalicMode(mode);
+        if (!format)
+            return new PassageResult { text = output, spans = NoSpans };
+        Func<string, ItalicSpan[]> policy = value => core.ControlItalics(null, value, mode, false);
+        if (surface == "markdown")
+            return new PassageResult { text = MarkdownFormatting.Apply(output, policy, prefix ?? "", ""), spans = NoSpans };
+        return new PassageResult { text = output, spans = Spans(output, policy(output)) };
+    }
+
+    // The Windows output shortcuts: any source (Unicode, Balarama, ITRANS, scripts) to `mode`.
+    // Italics follow the passage policy, and only for Roman output (never Devanagari/Bengali).
+    public static PassageResult Script(Core core, string mode, string text, string surface, string prefix)
+    {
+        mode = core.ScriptOptions.ShortcutMode(mode);
+        string output = core.ConvertSource(text, mode) ?? text;
         bool format = (surface == "rich" || surface == "markdown") && Core.AutomaticItalicMode(mode);
         if (!format)
             return new PassageResult { text = output, spans = NoSpans };

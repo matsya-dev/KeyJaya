@@ -121,6 +121,30 @@ namespace KeyJaya
                     Check(roman.Contains("|" + term + "|") && !italic.Contains("|" + term + "|"), "passage roman: " + term);
                 var unchanged = EngineServer.Passage(core, "unicode", "nitya bhakti", "rich", "");
                 Check(unchanged.text == "nitya bhakti" && StyleAt(unchanged.spans, 0) == 1 && StyleAt(unchanged.spans, 6) == 1, "unchanged spellings still italicized");
+
+                // Output shortcuts (Windows Ctrl+. , / \ [ ]): any source to the chosen script.
+                Check(EngineServer.Script(core, "devanagari", "kṛṣṇa bhakti", "rich", "").text == "कृष्ण भक्ति", "script: Devanagari");
+                Check(EngineServer.Script(core, "devanagari", "kṛṣṇa", "rich", "").spans.Length == 0, "script: Devanagari never italic");
+                Check(EngineServer.Script(core, "bengali", "Krishna", "plain", "").text == "কৃষ্ণ", "script: Bengali from ASCII");
+                Check(EngineServer.Script(core, "unicode", "Kåñëa", "plain", "").text == "Kṛṣṇa", "script: Balarama to Unicode");
+                Check(EngineServer.Script(core, "balaram", "Kṛṣṇa", "plain", "").text == "Kåñëa", "script: Unicode to Balarama");
+                Check(EngineServer.Script(core, "plain", "Kṛṣṇa", "plain", "").text == "Krsna", "script: plain Roman");
+                var scriptRich = EngineServer.Script(core, "unicode", "Kåñëa bhakti", "rich", "");
+                Check(scriptRich.text == "Kṛṣṇa bhakti" && StyleAt(scriptRich.spans, 0) == -1 && StyleAt(scriptRich.spans, 6) == 1, "script: Unicode output keeps passage italics");
+
+                // Autocorrect and contractions on a finished word.
+                Check(core.CorrectCompletedWord("teh ") == "the ", "autocorrect: teh");
+                Check(core.CorrectCompletedWord("dont ") == "don’t ", "contraction: dont");
+                Check(core.CorrectCompletedWord("hello ") == null, "autocorrect leaves correct words");
+                Check(core.CorrectCompletedWord("bhakti ") == null, "autocorrect leaves Sanskrit words");
+
+                // Font encodings for Encoding: Auto.
+                var balaramFont = EngineServer.Handle(core, "font\tBalaram Bold") as string[];
+                var unicodeFont = EngineServer.Handle(core, "font\tTimes New Roman") as string[];
+                var ignoredFont = EngineServer.Handle(core, "font\tInbenr") as string[];
+                Check(balaramFont != null && balaramFont.SequenceEqual(new[] { "balaram" }), "font: Balarama font");
+                Check(unicodeFont != null && unicodeFont.SequenceEqual(new[] { "unicode" }), "font: other fonts are Unicode");
+                Check(ignoredFont != null && ignoredFont.Length == 0, "font: legacy script fonts ignored");
             }
 
             Console.WriteLine("Mac requests PASS: " + passed + " FAIL: " + failed);
