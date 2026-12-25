@@ -1,0 +1,37 @@
+name: Linux package checks
+on:
+  push:
+    branches: [main]
+    paths: ['linux/**', '.github/workflows/linux.yml']
+  pull_request:
+    paths: ['linux/**', '.github/workflows/linux.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arch-package:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    timeout-minutes: 20
+    steps:
+      - name: Install package and headless test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git cmake ninja python \
+            fcitx5 fcitx5-gtk fcitx5-qt json-c gtk4 qt6-base qt6-svg qt6-wayland layer-shell-qt libxkbcommon libxcb dbus python-dbus python-gobject \
+            sway wtype wl-clipboard grim python-pillow mesa ttf-dejavu foot nodejs openssl nss wayland wayland-protocols chromium
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test, package, and verify the installed files as a regular user
+        run: |
+          dbus-uuidgen --ensure
+          useradd --create-home tester
+          mkdir /home/tester/src
+          cd linux
+          cp -R README.md CMakeLists.txt addon bin clipboard data dict docs packaging qt tray tests word-addin word-direct /home/tester/src/
+          chown -R tester:tester /home/tester/src
+          runuser -u tester -- /home/tester/src/bin/test -j4
+          runuser -u tester -- /home/tester/src/bin/package
+          runuser -u tester -- /home/tester/src/bin/test-package

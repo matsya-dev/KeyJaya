@@ -1,0 +1,4 @@
+:root {font: 15px/1.5 system-ui,sans-serif; color-scheme:light dark}
+body {margin:0} main {margin:1.1rem;max-width:34rem}
+h1 {font-size:1.38rem;line-height:1.25} button {font:inherit;padding:.4rem .65rem;cursor:pointer}
+.hint {font-size:.85rem;margin:.25rem 0 1rem} #status {border-inline-start:.22rem solid #5391a2;padding:.4rem .7rem}

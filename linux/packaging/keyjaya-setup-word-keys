@@ -1,0 +1,104 @@
+#!/usr/bin/python3
+"""Enable the two optional Word selection shortcuts on an Omarchy Hyprland desktop."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+START = "-- >>> KeyJaya Word selection >>>"
+END = "-- <<< KeyJaya Word selection <<<"
+KEYS = {"J": ("Convert Word selection with KeyJaya", "word"),
+        "L": ("Cycle selected Word letter with KeyJaya", "letter")}
+MASK = 65  # Super + Shift
+
+
+def block(automatic=False):
+    flag = "" if automatic else "--from-copy "
+    lines = [START, 'if not o.cmd_missing("keyjaya-word-selection") then']
+    for key, (label, action) in KEYS.items():
+        lines.append(f'  o.bind("SUPER + SHIFT + {key}", "{label}", "/usr/bin/keyjaya-word-selection {flag}{action}")')
+    return ("\n" + "\n".join([*lines, "end", END]) + "\n").encode()
+
+
+def edit(current, enabled, active):
+    if current.count(START.encode()) != current.count(END.encode()):
+        raise ValueError("The KeyJaya shortcut block is incomplete. No change was made.")
+    new_block = block()
+    # Recognize the exact 0.1.4-1 block so an upgrade keeps custom bindings intact.
+    old_block = block(automatic=True)
+    installed = next((b for b in (new_block, old_block) if b in current), None)
+    if START.encode() in current and (not installed or current.count(START.encode()) != 1):
+        raise ValueError("The KeyJaya shortcut block has local edits. No change was made.")
+    if not enabled:
+        return current.replace(installed, b"", 1) if installed else current
+    owned = installed is not None
+    for bind in active:
+        k = (bind.get("key") or "").upper()
+        if k in KEYS and bind.get("modmask") == MASK and (
+                not owned or bind.get("description") != KEYS[k][0]):
+            raise ValueError(f"Super+Shift+{k} already has a shortcut. Your binding was kept.")
+    return current.replace(installed, new_block, 1) if owned else current + new_block
+
+
+def replace(path, content, mode):
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(content)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def bindings():
+    return json.loads(subprocess.check_output(["hyprctl", "binds", "-j"], timeout=4))
+
+
+def reload():
+    subprocess.run(["hyprctl", "reload"], check=True, stdout=subprocess.DEVNULL, timeout=4)
+    result = subprocess.check_output(["hyprctl", "configerrors"], text=True, timeout=4).strip()
+    if result and result.lower() != "ok":
+        raise ValueError(f"Hyprland reported configuration errors: {result}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["enable", "disable"])
+    args = parser.parse_args()
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    link = base / "hypr/bindings.lua"
+    # Follow an existing dotfiles symlink without replacing the symlink.
+    path = link.resolve(strict=True)
+    if path.stat().st_uid != os.getuid():
+        parser.error("The bindings file must belong to your desktop user.")
+    old = path.read_bytes()
+    mode = path.stat().st_mode & 0o777
+    enabled = args.action == "enable"
+    new = edit(old, enabled, bindings())
+    if new != old:
+        if old != path.read_bytes():
+            raise ValueError("Bindings changed during setup. Run the command again.")
+        replace(path, new, mode)
+    try:
+        reload()
+        actual = {(b.get("key","").upper(), b.get("description")) for b in bindings() if b.get("modmask") == MASK}
+        expected = {(k, v[0]) for k,v in KEYS.items()}
+        if (enabled and not expected.issubset(actual)) or (not enabled and expected.intersection(actual)):
+            raise ValueError("The live shortcut list did not match the requested setup.")
+    except Exception:
+        if old != new and path.read_bytes() == new:
+            replace(path, old, mode)
+            reload()
+        raise
+    print("KeyJaya Word selection shortcuts " + ("enabled." if enabled else "disabled."))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as e:
+        sys.exit(str(e))

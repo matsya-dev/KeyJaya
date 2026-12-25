@@ -15,6 +15,7 @@ between ASCII, Unicode, Balarama (Legacy), ITRANS, Devanagari, and Bengali scrip
 
 **[Download for Windows](https://github.com/matsya-dev/KeyJaya/releases/latest)**
 · [User guide](docs/USER_GUIDE.md)
+· [Arch Linux package and setup](linux/README.md)
 
 ## What you can do
 

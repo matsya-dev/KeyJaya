@@ -1,0 +1,9 @@
+{
+  "name": "org.keyjaya.word_lookup",
+  "description": "Look up one word in the local KeyJaya dictionary",
+  "path": "/usr/lib/keyjaya/keyjaya-word-lookup",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://bbhieakoiaichiopembhhleabgmladdp/"
+  ]
+}

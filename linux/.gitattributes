@@ -1,0 +1,10 @@
+# Byte-for-byte upstream input files, including the checksummed text alias table.
+/data/upstream/* -text
+/data/upstream/*.idx binary
+/data/upstream/*.dat binary
+/data/upstream/*.hash binary
+
+# Factory source checksum also covers line endings.
+/data/source/short-trigger-defaults.yml -text
+/data/notices/* -text
+/data/upstream-manifest.json -text

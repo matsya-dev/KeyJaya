@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KeyJaya tray
+Exec=keyjaya-tray --autostart
+TryExec=keyjaya-tray
+Icon=keyjaya
+Terminal=false
+StartupNotify=false

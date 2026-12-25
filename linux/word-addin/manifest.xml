@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0" xsi:type="TaskPaneApp">
+  <Id>40a34785-d13a-442a-b572-61464e06907e</Id><Version>0.1.3.0</Version>
+  <ProviderName>KeyJaya</ProviderName><DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="KeyJaya"/><Description DefaultValue="Convert Sanskrit words using the document font at the caret."/>
+  <IconUrl DefaultValue="https://localhost:43128/icon32.png"/>
+  <HighResolutionIconUrl DefaultValue="https://localhost:43128/icon80.png"/>
+  <SupportUrl DefaultValue="https://github.com/matsya-dev/KeyJaya"/>
+  <Hosts><Host Name="Document"/></Hosts>
+  <Requirements><Sets DefaultMinVersion="1.3"><Set Name="WordApi"/></Sets></Requirements>
+  <DefaultSettings><SourceLocation DefaultValue="https://localhost:43128/taskpane.html"/></DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Requirements><bt:Sets DefaultMinVersion="1.1"><bt:Set Name="SharedRuntime"/></bt:Sets></Requirements>
+    <Hosts><Host xsi:type="Document">
+      <Runtimes><Runtime resid="Pane.Url" lifetime="long"/></Runtimes>
+      <DesktopFormFactor><FunctionFile resid="Pane.Url"/>
+        <ExtensionPoint xsi:type="PrimaryCommandSurface"><OfficeTab id="TabHome"><Group id="KeyJaya.Group">
+          <Label resid="Product.Label"/><Icon><bt:Image size="16" resid="Icon16"/><bt:Image size="32" resid="Icon32"/><bt:Image size="80" resid="Icon80"/></Icon>
+          <Control xsi:type="Button" id="KeyJaya.Pane"><Label resid="Product.Label"/>
+            <Supertip><Title resid="Product.Label"/><Description resid="Pane.Description"/></Supertip>
+            <Icon><bt:Image size="16" resid="Icon16"/><bt:Image size="32" resid="Icon32"/><bt:Image size="80" resid="Icon80"/></Icon>
+            <Action xsi:type="ShowTaskpane"><TaskpaneId>KeyJayaPane</TaskpaneId><SourceLocation resid="Pane.Url"/></Action>
+          </Control>
+        </Group></OfficeTab></ExtensionPoint>
+      </DesktopFormFactor>
+    </Host></Hosts>
+    <Resources>
+      <bt:Images><bt:Image id="Icon16" DefaultValue="https://localhost:43128/icon16.png"/><bt:Image id="Icon32" DefaultValue="https://localhost:43128/icon32.png"/><bt:Image id="Icon80" DefaultValue="https://localhost:43128/icon80.png"/></bt:Images>
+      <bt:Urls><bt:Url id="Pane.Url" DefaultValue="https://localhost:43128/taskpane.html"/></bt:Urls>
+      <bt:ShortStrings><bt:String id="Product.Label" DefaultValue="KeyJaya"/></bt:ShortStrings>
+      <bt:LongStrings><bt:String id="Pane.Description" DefaultValue="Open the font-aware Sanskrit conversion tools."/></bt:LongStrings>
+    </Resources>
+  </VersionOverrides>
+  <ExtendedOverrides Url="https://localhost:43128/shortcuts.json"/>
+</OfficeApp>

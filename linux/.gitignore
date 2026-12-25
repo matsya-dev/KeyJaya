@@ -1,0 +1,6 @@
+/build*/
+__pycache__/
+/dist/
+
+!/bin/
+!/data/notices/sanskrit-morphology-LGPLLR.pdf

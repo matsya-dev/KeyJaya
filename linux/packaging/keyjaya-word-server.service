@@ -1,0 +1,13 @@
+[Unit]
+Description=KeyJaya Word web add-in on loopback HTTPS
+
+[Service]
+ExecStart=/usr/bin/keyjaya-word-server
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

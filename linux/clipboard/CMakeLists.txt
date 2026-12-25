@@ -1,0 +1,23 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(KEYJAYA_WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+pkg_get_variable(protocols wayland-protocols pkgdatadir)
+find_program(KEYJAYA_WAYLAND_SCANNER wayland-scanner REQUIRED)
+set(xml "${protocols}/staging/ext-data-control/ext-data-control-v1.xml")
+foreach(out IN ITEMS client-header private-code)
+    if(out STREQUAL "client-header")
+        set(file ext-data-control.h)
+    else()
+        set(file ext-data-control.c)
+    endif()
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${file}"
+        COMMAND "${KEYJAYA_WAYLAND_SCANNER}" "${out}" "${xml}" "${CMAKE_CURRENT_BINARY_DIR}/${file}"
+        DEPENDS "${xml}" VERBATIM)
+endforeach()
+add_executable(keyjaya-word-offer offer.cpp "${CMAKE_CURRENT_BINARY_DIR}/ext-data-control.c"
+              "${CMAKE_CURRENT_BINARY_DIR}/ext-data-control.h")
+target_compile_features(keyjaya-word-offer PRIVATE cxx_std_17)
+target_compile_options(keyjaya-word-offer PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(keyjaya-word-offer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(keyjaya-word-offer PRIVATE PkgConfig::KEYJAYA_WAYLAND)
+include(GNUInstallDirs)
+install(TARGETS keyjaya-word-offer RUNTIME DESTINATION "${CMAKE_INSTALL_LIBDIR}/keyjaya")

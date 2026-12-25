@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KeyJaya typing check</title>
+<style>
+  :root { color-scheme: light dark; font: 110%/1.55 system-ui,sans-serif; }
+  body { max-width: 39rem; margin: 3rem auto; padding: 0 1rem; }
+  h1 { line-height: 1.2; }
+  label { display: block; font-weight: 600; }
+  input { width: min(95%, 24rem); font: 1.3rem/1.5 system-ui,sans-serif; padding: .35rem .5rem; }
+  section { margin-top: 2rem; }
+  output { display: block; margin-top: .5rem; }
+</style>
+<main>
+  <h1>Check KeyJaya in this browser</h1>
+  <p>These are ordinary text fields. The page checks the result locally. It does not convert text, intercept keys, save what you type, or send it anywhere.</p>
+  <section>
+    <label for="word">Word conversion</label>
+    <p>Type <b>Krishna</b> and briefly tap the <b>left Ctrl</b> key by itself. Look for <b>Kṛṣṇa</b>. Press Backspace immediately to restore the original word.</p>
+    <input id="word" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <output for="word" aria-live="polite"></output>
+  </section>
+  <section>
+    <label for="letter">Letter conversion</label>
+    <p>Type <b>s</b> and press <b>backtick</b> (<code>`</code>). Look for <b>ṣ</b>. A second backtick changes it to <b>ś</b>.</p>
+    <input id="letter" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <output for="letter" aria-live="polite"></output>
+  </section>
+  <section>
+    <label for="short">Short trigger (KeyJaya 0.1.2 or later)</label>
+    <p>Type uppercase <b>K</b>, release the keys, then tap <b>Left Ctrl</b>. Look for <b>Kṛṣṇa</b>. One immediate Backspace restores <b>K</b>.</p>
+    <input id="short" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <output for="short" aria-live="polite"></output>
+  </section>
+</main>
+<script>
+for (const [id, expected] of [['word', ['Kṛṣṇa']], ['letter', ['ṣ', 'ś']], ['short', ['Kṛṣṇa']]]) {
+  const field = document.getElementById(id);
+  const result = document.querySelector('output[for="' + id + '"]');
+  field.addEventListener('input', () => {
+    result.textContent = expected.includes(field.value) ? 'Conversion worked in this field.' : '';
+  });
+}
+</script>
+</html>

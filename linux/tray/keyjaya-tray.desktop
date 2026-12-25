@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=KeyJaya
+Comment=Open KeyJaya's encoding and shortcut controls
+Exec=keyjaya-tray
+TryExec=keyjaya-tray
+Icon=keyjaya
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=diacritics;Sanskrit;ScaGoudy;Balaram;Unicode;keyboard;

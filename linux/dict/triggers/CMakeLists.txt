@@ -1,0 +1,7 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(TRIGGER_DATA REQUIRED IMPORTED_TARGET glib-2.0 json-c)
+add_library(keyjaya_triggers STATIC triggers.cpp)
+set_target_properties(keyjaya_triggers PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(keyjaya_triggers PUBLIC cxx_std_20)
+target_include_directories(keyjaya_triggers PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(keyjaya_triggers PRIVATE PkgConfig::TRIGGER_DATA)

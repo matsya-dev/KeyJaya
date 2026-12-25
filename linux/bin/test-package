@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Verify a KeyJaya Arch package and run native UI tests against its payload."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import shutil
+import sys
+from xml.etree import ElementTree as ET
+import tempfile
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_checksum(package):
+    checksum = Path(str(package) + ".sha256").read_text().split()
+    if len(checksum) != 2 or checksum[1].lstrip('*') != package.name or digest(package) != checksum[0]:
+        raise SystemExit(f"Checksum does not match {package.name}")
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path, nargs="?")
+    parser.add_argument("--upgrade-from", type=Path, help="require an upgrade from this 0.5.1, 0.5.0 or 0.4.1 package")
+    parser.add_argument("--settings", type=Path, help="check copies of this control.json and its adjacent short-triggers.json")
+    args = parser.parse_args()
+    settings = dict(line.split("=", 1) for line in
+                    (root / "packaging/arch/PKGBUILD").read_text().splitlines()
+                    if line.startswith(("pkgname=", "pkgver=", "pkgrel=")))
+    if args.package:
+        package = args.package.resolve()
+    else:
+        name = "{pkgname}-{pkgver}-{pkgrel}-*.pkg.tar.zst".format(**settings)
+        found = sorted((root / "dist").glob(name))
+        if len(found) != 1:
+            parser.error("pass a package file or build one first with bin/package")
+        package = found[0]
+
+    verify_checksum(package)
+    previous = args.upgrade_from
+    if previous is None:
+        for version in ("0.5.1", "0.5.0", "0.4.1"):
+            archived = root / f"dist/fcitx5-keyjaya-{version}-1-x86_64.pkg.tar.zst"
+            if archived.is_file():
+                previous = archived
+                break
+    if previous is not None:
+        previous = previous.resolve()
+        verify_checksum(previous)
+    elif args.settings:
+        parser.error("--settings requires an archived package for the upgrade")
+    sys.path.insert(0, str(root / "tests"))
+    from package_install import check_installations
+
+    with tempfile.TemporaryDirectory(prefix="keyjaya-release-") as directory:
+        work = Path(directory)
+        stage = work / "fresh"
+        upgraded = check_installations(work, package, "{pkgver}-{pkgrel}".format(**settings),
+                                       previous, args.settings)
+        share = stage / "usr/share/fcitx5/keyjaya"
+        words = {"conversion.dat", "conversion.idx", "cycle.dat", "cycle.idx", "english.hash",
+                 "common-aliases.tsv", "sanskrit-morphology.idx", "sanskrit-morphology.dat", "english-corrections.idx", "english-corrections.dat",
+                 "contractions.hash", "book-compounds.tsv", "bbt-roman-names.tsv", "scripture.idx", "scripture.dat"}
+        if {p.name for p in share.iterdir()} != words:
+            raise SystemExit("Expected the release dictionary, editorial and scripture files")
+        manifest = json.loads((root / "data/upstream-manifest.json").read_text())["files"]
+        for name in sorted(words):
+            if digest(share / name) != manifest["data/" + name]:
+                raise SystemExit(f"Dictionary checksum mismatch for {name}")
+        libraries = {p.relative_to(stage).as_posix() for p in stage.rglob("*.so")}
+        if libraries != {"usr/lib/fcitx5/libkeyjaya.so",
+                         "usr/lib/qt6/plugins/platforminputcontexts/libkeyjayaplatforminputcontextplugin.so"}:
+            raise SystemExit("Expected the KeyJaya addon and the opt-in Qt editor input module")
+        for path in ("usr/share/fcitx5/addon/keyjaya.conf", "usr/share/doc/keyjaya/upstream/LICENSE",
+                     "usr/share/doc/keyjaya/dict/SHORT-TRIGGERS.md",
+                     "usr/lib/keyjaya/keyjaya-word-focus-host", "etc/chromium/native-messaging-hosts/org.keyjaya.word_focus.json",
+                     "etc/chromium/native-messaging-hosts/org.keyjaya.word_lookup.json",
+                     "usr/bin/keyjaya-tray", "usr/share/applications/keyjaya-tray.desktop",
+                     "etc/xdg/autostart/keyjaya-tray.desktop", "usr/share/icons/hicolor/256x256/apps/keyjaya.png",
+                     "usr/share/icons/hicolor/scalable/status/keyjayamark-symbolic.svg",
+                     "usr/share/icons/hicolor/scalable/status/keyjayamark-dark.svg",
+                     "usr/share/icons/hicolor/scalable/status/keyjayamark-light.svg",
+                     "usr/bin/keyjaya-setup-word-direct", "usr/share/doc/keyjaya/word-direct-install.md",
+                     "usr/bin/keyjaya-setup-word-keys", "usr/bin/keyjaya-word-selection",
+                     "usr/lib/keyjaya/keyjaya-word-offer", "usr/lib/keyjaya/clipboard.js",
+                     "usr/lib/keyjaya/encoding.js", "usr/lib/keyjaya/encoding-data.js",
+                     "usr/bin/keyjaya-setup-plain", "usr/bin/keyjaya-setup-word", "usr/bin/keyjaya-word-server",
+                     "usr/lib/systemd/user/keyjaya-word-server.service", "usr/lib/keyjaya/keyjaya-word-lookup",
+                     "usr/share/doc/keyjaya/word/encoding-source.md",
+                     "usr/bin/keyjaya-plain",
+                     "usr/share/doc/keyjaya/qt-source/CMakeLists.txt",
+                     "usr/share/licenses/keyjaya/qt/LICENSE.fcitx5-qt",
+                     "usr/share/licenses/keyjaya/qt/GPL-2.0-or-later.txt"):
+            if not (stage / path).is_file():
+                raise SystemExit(f"Missing package file {path}")
+
+        for obsolete in ("usr/bin/keyjaya-word-settings", "usr/share/applications/keyjaya-word-settings.desktop",
+                         "usr/share/applications/keyjaya-plain.desktop"):
+            if (stage / obsolete).exists():
+                raise SystemExit(f"Unexpected standalone launcher {obsolete}")
+
+        logo = (stage / "usr/share/icons/hicolor/256x256/apps/keyjaya.png").read_bytes()
+        if not logo or logo not in (root / "tray/keyjaya.ico").read_bytes():
+            raise SystemExit("The launcher logo must be an original KeyJaya icon frame")
+        for desktop_dir in ("usr/share/applications", "etc/xdg/autostart"):
+            if "Icon=keyjaya" not in (stage / desktop_dir / "keyjaya-tray.desktop").read_text().splitlines():
+                raise SystemExit(f"Wrong KeyJaya icon in {desktop_dir}")
+
+        direct = stage / "usr/share/keyjaya/word-direct"
+        worker = "worker-" + digest(root / "word-direct/worker.js") + ".js"
+        manifest = json.loads((root / "word-direct/manifest.json").read_text())
+        manifest["background"]["service_worker"] = worker
+        assert json.loads((direct / "manifest.json").read_text()) == manifest
+        direct_assets = {"shortcuts.js", "content.js", "diagnostics.html", "diagnostics.js", "encoding-data.js", "encoding.js"}
+        if {p.name for p in direct.iterdir()} != direct_assets | {"corrections-data.js", "manifest.json", worker}:
+            raise SystemExit("Unexpected or missing Chromium extension assets")
+        for name in direct_assets:
+            source = root / ("word-addin" if name.startswith("encoding") else "word-direct") / name
+            if digest(direct / name) != digest(source):
+                raise SystemExit(f"Packaged extension differs from source for {name}")
+        generated = stage / "expected-completions.js"
+        run(sys.executable, root / "dict/generate-corrections.py", generated)
+        if digest(generated) != digest(direct / "corrections-data.js"):
+            raise SystemExit("Packaged correction table differs from the pinned dictionary")
+        run(sys.executable, root / "tests/word_direct_manifest.py", direct)
+        lookup_manifest = json.loads((stage / "etc/chromium/native-messaging-hosts/org.keyjaya.word_lookup.json").read_text())
+        assert lookup_manifest["allowed_origins"] == ["chrome-extension://bbhieakoiaichiopembhhleabgmladdp/"]
+        assert lookup_manifest["path"] == "/usr/lib/keyjaya/keyjaya-word-lookup"
+        run(sys.executable, root / "tests/word_lookup_host.py", stage / lookup_manifest["path"].lstrip("/"), "--installed")
+        assets = stage / "usr/share/keyjaya/word"
+        public = {"manifest.xml", "shortcuts.json", "taskpane.js", "taskpane.html", "taskpane.css",
+                  "word.js", "encoding.js", "encoding-data.js", "icon16.png", "icon32.png", "icon80.png"}
+        if {p.name for p in assets.iterdir()} != public:
+            raise SystemExit("Unexpected or missing Word add-in assets")
+        xml = ET.parse(assets / "manifest.xml").getroot()
+        for node in xml.iter():
+            url = node.get("DefaultValue", "") or node.get("Url", "")
+            if url.startswith("https://localhost:43128/") and url.rsplit("/", 1)[-1] not in public:
+                raise SystemExit(f"Missing add-in manifest resource {url}")
+        # Keep test fixtures outside the served package. Load the exact runtime
+        # scripts, and run the lookup executable against its packaged dictionary.
+        checks = stage / "verify"
+        js = checks / "word"
+        js.mkdir(parents=True)
+        for name in public:
+            (js / name).symlink_to(assets / name)
+        (checks / "data").symlink_to(root / "data", target_is_directory=True)
+        for suite in ("encoding.test.js", "word.test.js"):
+            shutil.copy2(root / "word-addin" / suite, js / suite)
+        run("node", "--test", js / "encoding.test.js", js / "word.test.js")
+        lookup = stage / "usr/lib/keyjaya/keyjaya-word-lookup"
+        if run(lookup, input=b"Krishna\n", capture_output=True).stdout.decode().splitlines()[0] != "Kṛṣṇa":
+            raise SystemExit("Unexpected packaged dictionary lookup result")
+        if shutil.which("chromium"):
+            run(sys.executable, root / "tests/word_clipboard_e2e.py",
+                "--offer", stage / "usr/lib/keyjaya/keyjaya-word-offer",
+                "--parser", stage / "usr/lib/keyjaya/clipboard.js")
+        if shutil.which("sway") and importlib.util.find_spec("dbus") and importlib.util.find_spec("gi"):
+            run(sys.executable, root / "tray/test_sni.py", stage / "usr/bin/keyjaya-tray", stage / "usr/share")
+        env = {**os.environ, "KEYJAYA_TEST_PREFIX": str(stage)}
+        run(sys.executable, root / "tests/word_selection_test.py", env=env)
+        browser_args = ["--chromium"] if shutil.which("chromium") else []
+        run(sys.executable, root / "tests/word_server.py", *browser_args, env=env)
+
+        build = Path(os.environ.get("KEYJAYA_BUILD_DIR", root / "build-release-tests")).resolve()
+        run("cmake", "-S", root, "-B", build, "-G", "Ninja",
+            "-DBUILD_TESTING=ON", "-DKEYJAYA_EXPERIMENTAL=OFF", "-DKEYJAYA_QT_EDITOR=ON")
+        run("cmake", "--build", build, "--target", "keyjaya-gtk-probe", "keyjaya-qt-probe", "keyjaya-test-edit-trigger")
+        if shutil.which("chromium"):
+            run(sys.executable, root / "tests/word_direct_e2e.py", "--extension", direct, "--build", build, "--focus-host", env=env)
+            run(sys.executable, root / "tests/word_direct_e2e.py", "--extension", direct, "--build", build, "--focus-host", "--wayland-ime", env=env)
+            run("node", root / "tests/word_direct_modes.mjs", direct,
+                *([work / "previous-extension"] if upgraded else []))
+            run(sys.executable, root / "tests/word_direct_e2e.py", "--extension", direct, "--build", build, "--personal-only", env=env)
+            run(sys.executable, root / "tests/word_direct_e2e.py", "--extension", direct, "--build", build, "--references-only", env=env)
+        print(f"Testing packaged addon, metadata and verified dictionaries from {package.name}", flush=True)
+        run("ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error", "-j4", "-L", "e2e",
+            env=env)
+        if upgraded:
+            env = {**os.environ, "KEYJAYA_TEST_PREFIX": str(upgraded)}
+            if shutil.which("chromium"):
+                run(sys.executable, root / "tests/word_direct_e2e.py", "--build", build, "--personal-only", env=env)
+            run("ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error", "-j3",
+                "-R", r"^keyjaya\.((controls|scripture)\.(gtk|qt)|terminal\.foot)$", env=env)
+
+
+if __name__ == "__main__":
+    main()

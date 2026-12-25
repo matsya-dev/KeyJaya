@@ -1,0 +1,38 @@
+{
+  "actions": [
+    {
+      "id": "ConvertWord",
+      "type": "ExecuteFunction",
+      "name": "${resource.convertWord}"
+    },
+    {
+      "id": "CycleLetter",
+      "type": "ExecuteFunction",
+      "name": "${resource.cycleLetter}"
+    }
+  ],
+  "shortcuts": [
+    {
+      "action": "ConvertWord",
+      "key": {
+        "default": "Ctrl+Alt+J"
+      }
+    },
+    {
+      "action": "CycleLetter",
+      "key": {
+        "default": "Ctrl+Alt+L"
+      }
+    }
+  ],
+  "resources": {
+    "default": {
+      "convertWord": {
+        "value": "Convert word or short trigger"
+      },
+      "cycleLetter": {
+        "value": "Cycle preceding letter"
+      }
+    }
+  }
+}

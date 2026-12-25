@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Build from the local checkout without root, downloads, or a desktop session.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+work="$root/build-package/arch"
+dist="$root/dist"
+mkdir -p "$work" "$dist"
+exec 9>"$work/.lock"
+flock -n 9 || { echo "Another package build is in progress." >&2; exit 1; }
+
+cp "$root/packaging/arch/PKGBUILD" "$work/"
+version=$(sed -n 's/^pkgver=//p' "$work/PKGBUILD")
+name=keyjaya-linux-$version
+cd "$work"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1796515200}"
+export PKGDEST="$work/output" SRCDEST="$work" BUILDDIR="$work/build" PKGEXT='.pkg.tar.zst'
+mkdir -p "$PKGDEST" "$BUILDDIR"
+
+# Build a deterministic snapshot from the working tree, including local edits.
+tar -C "$root" --sort=name --owner=0 --group=0 --numeric-owner \
+    --mtime="@$SOURCE_DATE_EPOCH" --transform="s,^,$name/," \
+    --exclude=__pycache__ \
+    -cf "$name.tar.tmp" CMakeLists.txt README.md addon clipboard dict data qt tray word-addin word-direct docs/word-direct-install.md packaging/keyjaya-setup-word-direct packaging/keyjaya-word-focus-host packaging/org.keyjaya.word_focus.json packaging/org.keyjaya.word_lookup.json packaging/QUICKSTART.md \
+        packaging/keyjaya-plain packaging/keyjaya-setup-plain \
+        packaging/keyjaya-word-server packaging/keyjaya-word-server.service packaging/keyjaya-setup-word \
+        packaging/qt-source-CMakeLists.txt packaging/keyjaya-setup-word-keys packaging/keyjaya-word-selection
+mv "$name.tar.tmp" "$name.tar"
+sha256sum "$name.tar" | cut -d' ' -f1 > "$name.tar.sha256"
+
+makepkg --cleanbuild --force --noconfirm
+mapfile -t packages < <(makepkg --packagelist)
+if (( ${#packages[@]} != 1 )) || [[ ! -f "${packages[0]}" ]]; then
+    printf 'Could not find the core Arch package after makepkg.\n' >&2
+    exit 1
+fi
+file=${packages[0]##*/}
+install -m644 "${packages[0]}" "$dist/$file.tmp"
+mv -f "$dist/$file.tmp" "$dist/$file"
+cd "$dist"
+sha256sum "$file" > "$file.sha256"
+printf 'Package: %s\nSHA-256: %s\n' "$dist/$file" "$dist/$file.sha256"

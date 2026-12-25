@@ -1,0 +1,69 @@
+# bin/package supplies the local source archive and its SHA-256 in startdir.
+pkgname=fcitx5-keyjaya
+pkgver=0.6.0
+pkgrel=1
+pkgdesc='KeyJaya Sanskrit word conversion, short triggers and scripture references for Fcitx 5'
+arch=('x86_64')
+url='https://github.com/matsya-dev/KeyJaya'
+license=('MIT' 'BSD-3-Clause' 'GPL-2.0-or-later' 'LicenseRef-LGPLLR' 'LicenseRef-KeyJaya-Data')
+depends=('fcitx5>=5.1' 'gcc-libs' 'glib2' 'glibc' 'wayland' 'json-c' 'qt6-base' 'qt6-svg' 'layer-shell-qt>=6.6')
+makedepends=('python' 'cmake' 'ninja' 'pkgconf' 'fcitx5-qt>=5.1.17' 'qt6-base' 'qt6-wayland'
+             'libxcb' 'libxkbcommon' 'wayland-protocols')
+optdepends=('chromium: direct font-aware typing in Word for the web'
+            'fcitx5-gtk: Fcitx integration for GTK applications'
+            'fcitx5-qt>=5.1.17: Fcitx integration and D-Bus library for Qt applications'
+            'qt6-wayland: Qt editor input module on Wayland'
+            'python: per-user editor setup and local Word server'
+            'nss: local Word add-in HTTPS certificate for Chromium'
+            'openssl: generate the user-only Word certificate'
+            'nodejs: detect the font of a Word web clipboard selection'
+            'hyprland: Word selection shortcuts on Omarchy'
+            'libnotify: display Word selection shortcut results'
+            'systemd: run the optional Word server as a user service')
+options=('!debug')
+source=("keyjaya-linux-${pkgver}.tar")
+sha256sums=("$(<"$startdir/${source[0]}.sha256")")
+
+build() {
+    cmake -S "keyjaya-linux-$pkgver" -B build -G Ninja \
+        -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_SYSCONFDIR=/etc \
+        -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DKEYJAYA_EXPERIMENTAL=OFF \
+        -DKEYJAYA_QT_EDITOR=ON
+    cmake --build build
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+    local source="keyjaya-linux-$pkgver"
+    local docs="$pkgdir/usr/share/doc/keyjaya"
+    install -Dm755 "$source/packaging/keyjaya-plain" "$pkgdir/usr/bin/keyjaya-plain"
+    install -Dm755 "$source/packaging/keyjaya-word-focus-host" "$pkgdir/usr/lib/keyjaya/keyjaya-word-focus-host"
+    install -Dm644 "$source/packaging/org.keyjaya.word_focus.json" "$pkgdir/etc/chromium/native-messaging-hosts/org.keyjaya.word_focus.json"
+    install -Dm644 "$source/packaging/org.keyjaya.word_lookup.json" "$pkgdir/etc/chromium/native-messaging-hosts/org.keyjaya.word_lookup.json"
+    for tool in keyjaya-setup-word-direct keyjaya-setup-plain keyjaya-setup-word keyjaya-word-server keyjaya-setup-word-keys keyjaya-word-selection; do
+        install -Dm755 "$source/packaging/$tool" "$pkgdir/usr/bin/$tool"
+    done
+    install -Dm644 "$source/packaging/keyjaya-word-server.service" "$pkgdir/usr/lib/systemd/user/keyjaya-word-server.service"
+    install -Dm644 "$source/docs/word-direct-install.md" "$docs/word-direct-install.md"
+    for file in manifest.xml shortcuts.json encoding-data.js encoding.js word.js taskpane.js taskpane.css taskpane.html icon16.png icon32.png icon80.png; do
+        install -Dm644 "$source/word-addin/$file" "$pkgdir/usr/share/keyjaya/word/$file"
+    done
+    for file in clipboard.js encoding.js encoding-data.js; do
+        install -Dm644 "$source/word-addin/$file" "$pkgdir/usr/lib/keyjaya/$file"
+    done
+    install -Dm644 "$source/word-addin/encoding-source.md" "$docs/word/encoding-source.md"
+    install -Dm644 "$source/word-addin/encoding-fonts.tsv" "$docs/word/encoding-fonts.tsv"
+    # Retain the matching source and direct build instructions for the shipped
+    # Qt plugin, including the files distributed under GPL-2.0-or-later.
+    install -Dm644 "$source/packaging/qt-source-CMakeLists.txt" "$docs/qt-source/CMakeLists.txt"
+    install -Dm644 "$source/addon/qtselectionprotocol.hpp" "$docs/qt-source/addon/qtselectionprotocol.hpp"
+    install -m644 "$source/addon/controls.hpp" "$source/addon/shortcut.hpp" "$docs/qt-source/addon/"
+    cp -R "$source/qt" "$docs/qt-source/qt"
+    install -Dm644 "keyjaya-linux-$pkgver/packaging/QUICKSTART.md" "$docs/QUICKSTART.md"
+    # Keep the usage and compatibility sections. The final developer section
+    # links to the source tree, which is not installed by this package.
+    sed -e 's,(docs/word-direct-install.md),(word-direct-install.md),g' -e '/^## Build and test from source$/,$d' "keyjaya-linux-$pkgver/README.md" > "$docs/README.md"
+    printf '%s\n' 'See the [quickstart](QUICKSTART.md) for installation and examples, and [data provenance](PROVENANCE.md) for the bundled dictionary and license information.' >> "$docs/README.md"
+    install -d "$pkgdir/usr/share/licenses"
+    ln -s ../doc/keyjaya/upstream "$pkgdir/usr/share/licenses/$pkgname"
+}

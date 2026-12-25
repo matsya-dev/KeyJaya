@@ -1,0 +1,455 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Word gesture fixture</title>
+<button id="focus-pad" tabindex="-1" style="position:fixed;left:55%;width:42%;top:5%;height:90%">Focus the fixture editor</button>
+<div role="toolbar" hidden id="ribbon"><button id="Italic" aria-label="Italic (Ctrl+I)" aria-pressed="false">Italic</button></div>
+<div contenteditable="true" id="WACViewPanel_EditingElement"></div>
+<script>
+// This local model commits only browser input events. Reload rebuilds the
+// surface from the saved model, so editing a display node alone cannot pass.
+const editor = document.querySelector('[contenteditable]');
+const navigation = Number(sessionStorage.count || 0) + 1;
+sessionStorage.count = navigation;
+let step = 0, shortcut = 0, inputCount = 0, ctrlReleases = 0, focusClicks = 0, displayedFont;
+let proofedExpansion=null, removedProofSuffix=false;
+let modelTypingItalic = false, pendingText="", paintTimer, proofSelection=null;
+let scripturePages=null;
+const previousPages=()=>Array.from(scripturePages?.children || []).slice(0,-1);
+const pagePrefix=()=>previousPages().map(page=>page.textContent).join('');
+const current = () => pagePrefix()+editor.textContent;
+const ribbon=document.getElementById('ribbon'), italicButton=document.getElementById('Italic');
+const ribbonOrigin='https://word-edit.officeapps.live.com';
+let remoteRibbon=null;
+italicButton.addEventListener('click',()=>{
+    if (!getSelection().isCollapsed || !editor.contains(getSelection().focusNode)) return;
+    modelTypingItalic=!modelTypingItalic;report();
+});
+let reportVersion=0;
+async function summarize(text) {
+    if (!text || text.length<4096) return text;
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text.replaceAll('\u00a0',' ')));
+    return 'sha256:'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function report() {
+    const version=++reportVersion;
+    italicButton.setAttribute('aria-pressed',String(modelTypingItalic));
+    if (remoteRibbon) remoteRibbon.contentWindow.postMessage(modelTypingItalic,ribbonOrigin);
+    let selection = document.getSelection(), caret = -1;
+    if (selection.anchorNode && editor.contains(selection.anchorNode)) {
+        const r = new Range();
+        r.selectNodeContents(editor);
+        r.setEnd(selection.focusNode, selection.focusOffset);
+        caret = pagePrefix().length+r.toString().length;
+    }
+    const fontAtCaret = selection.focusNode?.parentElement?.closest('.TextRun')?.style.fontFamily || '';
+    const italicText=[];
+    const nodes=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);
+    while(nodes.nextNode()) {
+        if(getComputedStyle(nodes.currentNode.parentElement).fontStyle==="italic") italicText.push(nodes.currentNode.data);
+    }
+    const state=[current(), JSON.parse(localStorage.model || '{}').text,
+        caret, fontAtCaret.split(',')[0], navigation, step, shortcut, inputCount, ctrlReleases, focusClicks, document.hasFocus() && document.activeElement === editor, italicText,
+        sessionStorage.modelItalic==="true",Number(sessionStorage.formatCount)||0,modelTypingItalic,ribbon.dataset.relatched==="true",
+        scripturePages?.childElementCount || 0];
+    if (state.slice(0,2).some(text=>text?.length>=4096)) {
+        [state[0],state[1]]=await Promise.all(state.slice(0,2).map(summarize));
+    }
+    if (version===reportVersion) document.title='KJ '+JSON.stringify(state);
+}
+function render(font, text, caret) {
+    scripturePages?.remove();scripturePages=null;
+    clearTimeout(paintTimer);pendingText="";
+    proofSelection=null;
+    ribbon.hidden=true;delete ribbon.dataset.relatched;
+    if (remoteRibbon) {remoteRibbon.remove();remoteRibbon=null;}
+    const p = document.createElement('p'), span = document.createElement('span'), inner = document.createElement('span');
+    p.className = 'Paragraph'; span.className = 'TextRun'; inner.className = 'NormalTextRun';
+    span.style.fontFamily = font + ', ' + font + '_EmbeddedFont, sans-serif';
+    span.append(inner); p.append(span); editor.replaceChildren(p);
+    inner.textContent = text;
+    editor.focus();
+    document.getSelection().collapse(inner.firstChild, caret);
+    displayedFont = font; step++;
+    report();
+}
+function start(font) {
+    localStorage.model = JSON.stringify({font, text:'().'});
+    render(font, '().', 1);
+}
+document.getElementById('focus-pad').addEventListener('pointerdown',e=>{
+    if (!e.isTrusted || e.button!==0) return;
+    e.preventDefault(); editor.focus(); focusClicks++; report();
+});
+window.addEventListener('keydown', e => {
+    if (!e.isTrusted || e.target!==editor) return;
+    if (scripturePages && e.ctrlKey && e.shiftKey && e.code==='ArrowUp') {
+        // Word reveals the entire logical paragraph for this selection.
+        e.preventDefault();
+        const p=editor.querySelector('p'), sel=getSelection(), end=sel.focusNode, at=sel.focusOffset;
+        const prior=document.createDocumentFragment();
+        for (const page of previousPages()) prior.append(...page.firstChild.childNodes);
+        p.prepend(prior);
+        scripturePages.remove();scripturePages=null;
+        sel.setBaseAndExtent(end,at,p.firstChild.firstChild.firstChild,0);
+        report();return;
+    }
+    if (!e.ctrlKey && (e.code === 'F2' || e.code === 'F3')) {
+        e.preventDefault(); start(e.code === 'F2' ? 'ScaGoudy' : 'Aptos');
+    }
+    if ((e.code==='F8' || e.code==='F1') && !e.ctrlKey && !e.altKey && e.shiftKey) {
+        e.preventDefault();render(displayedFont,'See [] ',5);
+        const run=editor.querySelector('.TextRun'), note=run.cloneNode(true);
+        run.dataset.contrast='auto';
+        note.firstElementChild.textContent='(note)';note.style.fontStyle='italic';
+        run.after(note);run.parentNode.dataset.scriptureFixture='true';
+        if (e.code==='F1') run.parentNode.dataset.editEarlierPage='true';
+        run.parentNode.setAttribute('paraid','citation-test');run.parentNode.setAttribute('paraeid','word-test');
+        saveModel();report();return;
+    }
+    if (e.code === 'F6') {
+        e.preventDefault(); render('ScaGoudy','raja',4);
+        const p=editor.querySelector('p'), marker=document.createElement('span');
+        p.querySelector('.NormalTextRun').classList.add('SpellingErrorV2Themed');
+        p.querySelector('.TextRun').style.fontStyle='normal';
+        marker.className='EOP';marker.append('\u200b');p.append(marker);
+        getSelection().collapse(marker.firstChild,0);
+        localStorage.model=JSON.stringify({font:displayedFont,text:current()});report();
+    }
+    if (e.ctrlKey && e.code==='F3') {
+        e.preventDefault();render('ScaGoudy','SG7',3);
+        const run=editor.querySelector('.TextRun');
+        run.dataset.contrast='auto';
+        proofedExpansion=null;removedProofSuffix=false;
+        // Start with SG7 as the whole run. Word later proofreads Śrī
+        // separately. The caret and saved model must survive the redraw.
+        const onExpansion=()=>{
+            if (current()!=='Çré Guru') return;
+            editor.removeEventListener('input',onExpansion);
+            requestAnimationFrame(()=>{
+                if (current()!=='Çré Guru') return;
+                const first=run.cloneNode(true), tail=run.cloneNode(true);
+                first.firstElementChild.classList.add('SpellingErrorV2Themed');
+                first.firstElementChild.textContent='Çré';
+                tail.firstElementChild.textContent='\u00a0Guru';
+                const p=editor.querySelector('p');
+                p.replaceChildren(first,tail);
+                const end=tail.firstElementChild.firstChild;
+                getSelection().collapse(end,end.length);
+                proofedExpansion=p.cloneNode(true);saveModel();report();
+            });
+        };
+        editor.addEventListener('input',onExpansion);
+        saveModel();report();return;
+    }
+    if (proofedExpansion && e.key==='Backspace' && !getSelection().isCollapsed) {
+        const selected=getSelection().toString().replaceAll('\u00a0',' ');
+        removedProofSuffix=selected===' Guru' || selected==='Çré Guru';
+    }
+    const delayedSelection=e.altKey && e.shiftKey && e.code==='F12';
+    const hiddenRibbonTest=(e.ctrlKey || e.altKey) && e.code==='F8' || delayedSelection;
+    if (hiddenRibbonTest || ['F7','F9','F10','F11'].includes(e.code)) {
+        e.preventDefault();render(e.code === 'F10' ? 'Aptos' : 'ScaGoudy','raja',4);
+        const run=editor.querySelector('.TextRun');
+        modelTypingItalic=e.shiftKey && !hiddenRibbonTest;
+        run.dataset.contrast='auto';run.style.fontStyle=modelTypingItalic?'italic':'normal';
+        if (e.code==='F9') run.dataset.declineItalic='true';
+        run.classList.add('SCXW123','BCX0');run.firstElementChild.classList.add('SpellingErrorV2Themed');
+        if (hiddenRibbonTest || e.ctrlKey || e.code==='F11') {
+            const following=run.cloneNode(true);
+            following.firstElementChild.replaceChildren(document.createTextNode((hiddenRibbonTest || e.code==='F11')?'':'.'));
+            following.dataset.following='true';
+            run.after(following);
+            if (hiddenRibbonTest) run.dataset.hiddenRibbon=e.shiftKey?'late':'on';
+            if (hiddenRibbonTest && e.altKey) run.dataset.batch='true';
+            if (hiddenRibbonTest && e.altKey && e.shiftKey) {
+                run.dataset.hiddenRibbon='proof';
+                run.dataset.proofSuffix='true';
+                if (delayedSelection) run.dataset.modelSelection='true';
+            }
+            if (e.code==='F11') {
+                ribbon.hidden=e.altKey;
+                if (e.altKey) {
+                    remoteRibbon=document.createElement('iframe');
+                    remoteRibbon.src=ribbonOrigin+'/ribbon';remoteRibbon.onload=report;
+                    document.body.append(remoteRibbon);
+                }
+                if (e.ctrlKey || e.altKey) run.dataset.relatch='true';
+            }
+        }
+        if (e.altKey && e.code!=='F11' && !hiddenRibbonTest) {
+            const trigger=e.shiftKey && e.code==='F10';
+            const source=trigger?'K':'raja';
+            run.style.fontFamily='ScaGoudy';displayedFont='ScaGoudy';
+            run.dataset.fragmented='true';
+            const n=run.firstElementChild.firstChild;
+            n.data=source[0];
+            let end=n;
+            if (!trigger) {
+                const tail=run.cloneNode(true);
+                tail.firstElementChild.textContent=source.slice(1);
+                run.after(tail);end=tail.firstElementChild.firstChild;
+            }
+            const marker=run.cloneNode(true);
+            marker.removeAttribute('data-fragmented');
+            marker.style.fontStyle='normal';
+            marker.firstElementChild.textContent='\u200b';
+            end.parentElement.closest('.TextRun').after(marker);
+            getSelection().collapse(marker.firstElementChild.firstChild,1);
+            if (!e.shiftKey) editor.addEventListener('input',function redraw() {
+                editor.removeEventListener('input',redraw);
+                if (editor.textContent!=='räja\u200b') return;
+                // Word's test copy stored the capital in a separate upright
+                // proofing run, with the rest of the converted term italic.
+                const first=run.cloneNode(true), rest=run.cloneNode(true);
+                first.firstElementChild.textContent='R';
+                rest.firstElementChild.textContent='äja';rest.style.fontStyle='italic';
+                marker.firstElementChild.textContent='\u200b';
+                editor.querySelector('p').replaceChildren(first,rest,marker);
+                getSelection().collapse(rest.firstElementChild.firstChild,3);
+            },true);
+        }
+        sessionStorage.modelItalic=String(modelTypingItalic);sessionStorage.formatCount='0';
+        localStorage.model=JSON.stringify({font:displayedFont,text:current()});report();
+    }
+    const modelRun=editor.querySelector('.TextRun[data-contrast]');
+    if (proofSelection && e.shiftKey && e.key==='ArrowLeft') {
+        // The editor owns its selection. A native movement starts from the
+        // last model position. Its browser range may arrive after keyup.
+        e.preventDefault();
+        const before=proofSelection, granularity=e.ctrlKey?'word':'character';
+        setTimeout(()=>{
+            if (proofSelection!==before || !modelRun.isConnected) return;
+            const space=modelRun.nextElementSibling.querySelector('.NormalTextRun').firstChild;
+            if (space.data?.startsWith(' ')) space.replaceData(0,1,'\u00a0');
+            const sel=getSelection();
+            sel.setBaseAndExtent(before.endContainer,before.endOffset,before.startContainer,before.startOffset);
+            sel.modify('extend','backward',granularity);
+            proofSelection=sel.getRangeAt(0).cloneRange();report();
+        },85);
+        return;
+    }
+    if (modelRun?.dataset.batch && e.key.length===1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Several physical keys arrive before Word paints the committed run.
+        e.preventDefault();pendingText+=e.key;clearTimeout(paintTimer);
+        paintTimer=setTimeout(()=>{
+            if (document.queryCommandState('italic')!==modelTypingItalic) document.execCommand('italic');
+            document.execCommand('insertText',false,pendingText);pendingText="";
+        },55);
+        return;
+    }
+    // The document model inherits the selected word's style on collapse.
+    // Chromium can expose an upright insertion state at the very same caret.
+    if (modelRun && e.key==='ArrowRight' && !e.shiftKey && !getSelection().isCollapsed) {
+        e.preventDefault();
+        if (modelRun.dataset.hiddenRibbon && getSelection().toString()!==modelRun.textContent) {
+            getSelection().collapseToEnd();
+            modelTypingItalic=document.queryCommandState('italic');
+            report();return;
+        }
+        if (modelRun.nextElementSibling?.dataset.following) {
+            getSelection().collapse(modelRun.nextElementSibling.firstElementChild.firstChild,0);
+            // Word can put the caret in an upright DOM span and leave the
+            // ribbon's Italic command on for the next character.
+            modelTypingItalic=(!ribbon.hidden || !!remoteRibbon || modelRun.dataset.hiddenRibbon==='on') && sessionStorage.modelItalic==='true';
+            if (modelRun.dataset.hiddenRibbon==='late') setTimeout(()=>{
+                if (modelRun.isConnected && current()==='räja') {
+                    modelTypingItalic=true;ribbon.dataset.relatched='true';report();
+                }
+            },500);
+        } else {
+            getSelection().collapseToEnd();
+            modelTypingItalic=sessionStorage.modelItalic==='true';
+        }
+        if (document.queryCommandState('italic')) document.execCommand('italic');
+        report();return;
+    }
+    if (modelRun && e.key.length===1 && !e.ctrlKey && !e.altKey && !e.metaKey &&
+        document.queryCommandState('italic')!==modelTypingItalic) {
+        document.execCommand('italic');
+    }
+    if (modelRun && e.ctrlKey && e.code==='KeyI') {
+        const sel=getSelection();
+        e.preventDefault();
+        if (modelRun.dataset.declineItalic) return;
+        if (sel.isCollapsed) {
+            modelTypingItalic=!modelTypingItalic;
+            if (document.queryCommandState('italic')!==modelTypingItalic) document.execCommand('italic');
+            if (modelRun.dataset.relatch && !modelTypingItalic) {
+                delete modelRun.dataset.relatch;
+                setTimeout(()=>{
+                    if (modelRun.isConnected && current()==='räja') {ribbon.dataset.relatched='true';modelTypingItalic=true;report();}
+                },2100);
+            }
+            report();return;
+        }
+        const range=sel.getRangeAt(0), first=modelRun.firstElementChild.firstChild;
+        if (modelRun.dataset.hiddenRibbon && first?.nodeType===Node.TEXT_NODE &&
+            range.startContainer===first && range.startOffset===0 && range.endContainer===first &&
+            range.endOffset<first.length) {
+            const suffix=modelRun.cloneNode(true);
+            suffix.removeAttribute('data-hidden-ribbon');suffix.dataset.following='true';
+            suffix.firstElementChild.textContent=first.substringData(range.endOffset,first.length);
+            first.deleteData(range.endOffset,first.length);modelRun.after(suffix);
+            sel.setBaseAndExtent(first,first.length,first,0);
+        }
+        if (modelRun.dataset.hiddenRibbon && sel.toString()!==modelRun.textContent) {
+            // A real Word formatting shortcut applies to the current selection.
+            if (proofSelection && (range.compareBoundaryPoints(Range.START_TO_START,proofSelection)!==0 ||
+                                  range.compareBoundaryPoints(Range.END_TO_END,proofSelection)!==0)) return;
+            document.execCommand('italic');
+            report();return;
+        }
+        const parts=modelRun.dataset.fragmented ? [...editor.querySelectorAll('[data-fragmented]')] : [modelRun];
+        if (sel.toString()!==parts.map(run=>run.textContent).join('')) return;
+        // Only a real keyboard command updates the Word-style document model.
+        // Replace the run and later repaint its paragraph, as proofing does.
+        const italic=sessionStorage.modelItalic!=='true';
+        sessionStorage.modelItalic=String(italic);
+        sessionStorage.formatCount=String(Number(sessionStorage.formatCount)+1);
+        const replacements=parts.map(part=>{
+            const copy=part.cloneNode(true);
+            copy.style.fontStyle=italic?'italic':'normal';
+            part.replaceWith(copy);return copy;
+        });
+        const replacement=replacements[0];
+        const n=replacement.querySelector('.NormalTextRun').firstChild;
+        const last=replacements.at(-1).querySelector('.NormalTextRun').firstChild;
+        sel.setBaseAndExtent(last,last.length,n,0);saveModel();report();
+        setTimeout(()=>{
+            const p=replacement.closest('p');
+            if (!p || !sel.isCollapsed || !replacement.contains(sel.focusNode)) return;
+            const node=sel.focusNode, at=sel.focusOffset;
+            if (node!==n) return;
+            const fork=p.cloneNode(true);
+            // Fast input may have inserted italic children before the caret.
+            // Restore the corresponding cloned node and its original offset.
+            const source=document.createTreeWalker(p,NodeFilter.SHOW_ALL);
+            const copy=document.createTreeWalker(fork,NodeFilter.SHOW_ALL);
+            while (source.currentNode!==node) {source.nextNode();copy.nextNode();}
+            p.replaceWith(fork);sel.collapse(copy.currentNode,at);report();
+        },100);
+    }
+    if (e.ctrlKey && e.code === 'KeyK') { e.preventDefault(); shortcut++; report(); }
+});
+window.addEventListener('keyup', e => {
+    if (e.key === 'Control') { ctrlReleases++; report(); }
+});
+document.addEventListener('selectionchange', report);
+for (const event of ['focus','blur','focusin','focusout','pageshow'])
+    window.addEventListener(event,()=>queueMicrotask(report),true);
+editor.addEventListener('beforeinput',e=>{
+    // In this variant Word's hidden model owns insertion and reapplies its
+    // style even when Chromium just changed its transient caret formatting.
+    if (e.inputType==='insertText' && editor.querySelector('[data-hidden-ribbon="on"]') &&
+        document.queryCommandState('italic')!==modelTypingItalic) document.execCommand('italic');
+});
+function saveModel() {
+    const model={font:displayedFont,text:current()};
+    if (editor.querySelector('[data-hidden-ribbon],[data-scripture-fixture]')) {
+        const nodes=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);
+        model.runs=scripturePages ? [[pagePrefix(),'normal']] : [];
+        while (nodes.nextNode()) {
+            const node=nodes.currentNode;
+            if (node.length) model.runs.push([node.data,getComputedStyle(node.parentElement).fontStyle]);
+        }
+    }
+    localStorage.model=JSON.stringify(model);
+}
+// Repaint once on either side of conversion, like Word's spelling checker.
+// The input event still has to commit its text before this redraw is possible.
+function proofreadReference() {
+    const p=editor.querySelector('[data-scripture-fixture]');
+    if (!p) return;
+    const text=current(), note=p.lastElementChild;
+    const at=text.indexOf('] (note)');
+    if (!text.startsWith('See [') || at<5) return;
+    const source=text.slice(5,at)==='BG1.1';
+    const flag=source ? 'proofedReference' : 'proofedPassage';
+    if ((!source && at<40) || p.dataset[flag]) return;
+    p.dataset[flag]='true';
+    requestAnimationFrame(()=>{
+        if (!p.isConnected || current()!==text) return;
+        const base=p.querySelector('.TextRun'), body=text.slice(0,-note.textContent.length);
+        const cut=source ? 7 : at-3;
+        // Live Word can proof a multi-part passage into dozens of separate runs.
+        const chunks=body.includes('\u2028\u2028') ? body.match(/\S+\s*|\s+/gu) : [body.slice(0,cut),body.slice(cut)];
+        const runs=chunks.map(value=>{
+            const run=base.cloneNode(false), inner=document.createElement('span');
+            inner.className='NormalTextRun SpellingErrorV2Themed';
+            inner.textContent=value;run.append(inner);return run;
+        });
+        p.replaceChildren(...runs,note);
+        const last=runs.at(-1).firstChild.firstChild;
+        getSelection().collapse(last,last.length-(body.length-at));
+        if (at>700 && / (1\.1-3|1\.17\.1-200)$/.test(text.slice(0,at))) {
+            // Word keeps the earlier page in its layout while only the final
+            // fragment is editable. Both fragments carry the same paragraph IDs.
+            scripturePages=document.createElement('div');scripturePages.hidden=true;
+            const perPage=Math.min(160,Math.ceil(runs.length/2));
+            for (let i=0;i<runs.length-perPage;i+=perPage) {
+                const page=document.createElement('div'), paragraph=p.cloneNode(false);
+                page.className='ParaWrappingDiv';
+                paragraph.append(...runs.slice(i,i+perPage));page.append(paragraph);scripturePages.append(page);
+            }
+            if (p.dataset.editEarlierPage) {
+                const changed=[...scripturePages.firstChild.querySelectorAll('.NormalTextRun')].find(n=>n.textContent.includes('kuru-'));
+                changed.textContent=changed.textContent.replace('kuru-','KURU-');
+            }
+            const mirror=document.createElement('div');mirror.className='ParaWrappingDiv HiddenParagraph';
+            mirror.append(p.cloneNode(true));scripturePages.append(mirror);
+            document.body.append(scripturePages);
+        }
+        step++;saveModel();report();
+    });
+}
+editor.addEventListener('input',()=>{
+    // Word can show the new text transiently yet copy the previous saved
+    // expansion when a browser edit bypassed its proofed selection.
+    if (proofedExpansion && !removedProofSuffix && current().includes('SG7')) {
+        editor.replaceChildren(proofedExpansion.cloneNode(true));
+        const end=editor.querySelector('p').lastElementChild.firstElementChild.firstChild;
+        getSelection().collapse(end,end.length);
+    }
+    inputCount++;saveModel();report();proofreadReference();
+    const word=editor.querySelector('[data-proof-suffix]');
+    if (!word || current().replaceAll('\u00a0',' ')!=='räja and more') return;
+    delete word.dataset.proofSuffix;
+    // The insertion first paints upright. Proofing later rebuilds the
+    // paragraph from the inherited italic style in Word's saved runs.
+    const paragraph=word.closest('p');
+    setTimeout(()=>{
+        if (!paragraph.isConnected || current().replaceAll('\u00a0',' ')!=='räja and more' ||
+            !getSelection().isCollapsed || !paragraph.contains(getSelection().focusNode)) return;
+        const update=paragraph.cloneNode(false);
+        const converted=word.cloneNode(true);
+        converted.style.fontStyle='italic';
+        converted.querySelector('.NormalTextRun').textContent='räja';
+        update.append(converted);
+        for (const text of [' a','n','d more']) {
+            const span=converted.cloneNode(true);
+            delete span.dataset.hiddenRibbon;
+            span.dataset.following='true';
+            span.style.fontStyle='italic';
+            span.firstElementChild.textContent=text;
+            update.append(span);
+        }
+        paragraph.replaceWith(update);
+        const end=update.lastElementChild.firstElementChild.firstChild;
+        getSelection().collapse(end,end.length);
+        if (converted.dataset.modelSelection) proofSelection=getSelection().getRangeAt(0).cloneRange();
+        modelTypingItalic=true;ribbon.dataset.relatched='true';saveModel();report();
+    },550);
+});
+if (localStorage.model) {
+    const {font,text,runs} = JSON.parse(localStorage.model); render(font, text, 1);
+    if (runs) {
+        const base=editor.querySelector('.TextRun'), p=base.parentElement;
+        p.replaceChildren(...runs.map(([value,style])=>{
+            const run=base.cloneNode(true);
+            run.style.fontStyle=style;run.firstElementChild.textContent=value;
+            return run;
+        }));
+        getSelection().collapseToEnd(); report();
+    }
+} else start('ScaGoudy');
+</script>
