@@ -516,12 +516,22 @@ enum AXText {
         var value = range
         guard let parameter = AXValueCreate(.cfRange, &value) else { return [] }
         var result: CFTypeRef?
-        guard AXUIElementCopyParameterizedAttributeValue(element, "AXAttributedStringForRange" as CFString, parameter, &result) == .success,
-              let attributed = result as? NSAttributedString, attributed.length > 0,
-              let font = attributed.attribute(NSAttributedString.Key("AXFontText"), at: 0, effectiveRange: nil) as? [String: Any] else {
-            return []
+        let status = AXUIElementCopyParameterizedAttributeValue(element, "AXAttributedStringForRange" as CFString, parameter, &result)
+        if status == .success, let attributed = result as? NSAttributedString, attributed.length > 0,
+           let font = attributed.attribute(NSAttributedString.Key("AXFontText"), at: 0, effectiveRange: nil) as? [String: Any] {
+            let names = ["AXFontFamily", "AXVisibleName", "AXFontName"].compactMap { font[$0] as? String }
+            if !names.isEmpty { return names }
         }
-        return ["AXFontFamily", "AXVisibleName", "AXFontName"].compactMap { font[$0] as? String }
+        // Many Cocoa text views (TextEdit) answer with RTF instead: read the font from that.
+        var rtf: CFTypeRef?
+        let rtfStatus = AXUIElementCopyParameterizedAttributeValue(element, "AXRTFForRange" as CFString, parameter, &rtf)
+        if rtfStatus == .success, let data = rtf as? Data,
+           let attributed = NSAttributedString(rtf: data, documentAttributes: nil), attributed.length > 0,
+           let font = attributed.attribute(.font, at: 0, effectiveRange: nil) as? NSFont {
+            return [font.familyName, font.displayName, font.fontName].compactMap { $0 }
+        }
+        Log.write("font lookup: attributed \(status.rawValue), rtf \(rtfStatus.rawValue)")
+        return []
     }
 
     /// Italic/bold of each UTF-16 unit in `range`, read from the app's own attributed text.
@@ -1889,8 +1899,9 @@ final class Controller {
         } else {
             names = []
         }
-        guard !names.isEmpty else { return "unicode" }
-        return engine.request(["font"] + names).first ?? "unicode"
+        let resolved = names.isEmpty ? "unicode" : (engine.request(["font"] + names).first ?? "unicode")
+        Log.write("auto encoding: fonts \(names) -> \(resolved)")
+        return resolved
     }
 
     private func append(_ text: String) {
