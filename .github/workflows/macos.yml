@@ -40,6 +40,12 @@ jobs:
     # GitHub's Apple silicon Macs are often queued for a long time (sometimes never start).
     runs-on: macos-15-intel
     timeout-minutes: 40
+    env:
+      # Optional. With these repository secrets (see mac/scripts/make-signing-cert.sh) every
+      # release is signed with the same certificate, so users keep the Accessibility
+      # permission across updates. Without them (and in pull requests from forks) the app is
+      # ad-hoc signed as before.
+      HAS_SIGNING_CERT: ${{ secrets.MACOS_SIGNING_P12 != '' && secrets.MACOS_SIGNING_PASSWORD != '' }}
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -64,6 +70,26 @@ jobs:
           fi
       - name: Run engine tests
         run: bash mac/test.sh
+      - name: Use the signing certificate (only if the repository has one)
+        if: env.HAS_SIGNING_CERT == 'true'
+        env:
+          P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/keyjaya-signing.keychain-db"
+          kc_password="$(uuidgen)"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$kc_password" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kc_password" "$kc"
+          security import "$RUNNER_TEMP/signing.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_password" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -p codesigning "$kc" | awk '/[0-9A-F]{40}/ { print $2; exit }')"
+          [ -n "$identity" ] || { echo "::error::MACOS_SIGNING_P12 contains no code-signing identity."; exit 1; }
+          echo "KEYJAYA_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "KEYJAYA_KEYCHAIN=$kc" >> "$GITHUB_ENV"
       - name: Build installer (both architectures, validated)
         run: bash mac/package.sh
       - name: Install on this runner and check the installed app
@@ -82,6 +108,9 @@ jobs:
           grep -qx '# kept' "$support/short-triggers.yml"
           test "$(defaults read com.keyjaya.mac wordShortcut)" = "key:96:0"
           test "$(find /Applications -maxdepth 1 -name 'KeyJaya*.app' | wc -l | tr -d ' ')" = 1
+      - name: Remove the signing keychain
+        if: always() && env.KEYJAYA_KEYCHAIN != ''
+        run: security delete-keychain "$KEYJAYA_KEYCHAIN" || true
       - name: Write summary
         run: |
           {

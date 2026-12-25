@@ -47,7 +47,11 @@ unreadable="$(find "$APP" ! -perm -o+r | head -3)"
 ok "all files readable once installed"
 
 codesign --verify --strict "$APP" || fail "Signature does not verify."
-ok "ad-hoc signature verifies"
+if codesign -dvv "$APP" 2>&1 | grep -q '^Signature=adhoc'; then
+  ok "ad-hoc signature verifies"
+else
+  ok "certificate signature verifies ($(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1))"
+fi
 
 native="arm64"; [ "$(uname -m)" = "x86_64" ] && native="x64"
 engine_smoke "$RES/engine/$native/keyjaya-engine" "$RES" || fail "The bundled $native engine did not answer."

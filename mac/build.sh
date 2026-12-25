@@ -47,7 +47,10 @@ open "$DEST/KeyJaya.app"
 cat <<MSG
 
 Done! KeyJaya $VERSION is installed in $DEST and running. Look for की in the menu bar.
-Each rebuild is a new ad-hoc signature, so macOS may need Accessibility granted again:
-remove KeyJaya from System Settings → Privacy & Security → Accessibility with –, then
-follow the welcome window.
 MSG
+if [ "$SIGN_KIND" = "ad-hoc" ]; then cat <<MSG
+Each ad-hoc build looks like a new app to macOS, so Accessibility may need allowing again:
+remove KeyJaya from System Settings → Privacy & Security → Accessibility with –, then
+follow the welcome window. To avoid this, run once:  bash mac/scripts/make-signing-cert.sh
+MSG
+fi

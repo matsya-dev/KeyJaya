@@ -32,7 +32,7 @@ build_swift "$BUILD/KeyJaya" arm64 x86_64
 step "3/6  Assembling KeyJaya.app…"
 assemble_app "$APP" "$BUILD/KeyJaya" "$BUILD/engine-arm64" "$BUILD/engine-x64"
 
-step "4/6  Signing (ad-hoc)…"
+step "4/6  Signing…"
 sign_app "$APP"
 
 step "5/6  Checking the app…"

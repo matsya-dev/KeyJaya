@@ -145,7 +145,7 @@ Developers need Apple's command line tools (`xcode-select --install`) and the
 
 | Command (from the repository root) | What it does |
 | --- | --- |
-| `bash mac/package.sh` | Release build: both engines (osx-arm64, osx-x64), universal app, ad-hoc signature, checks, then `mac/dist/KeyJaya-Setup.pkg` and `KeyJaya-Setup.pkg.sha256`. Does not install anything, quit KeyJaya or change your settings. |
+| `bash mac/package.sh` | Release build: both engines (osx-arm64, osx-x64), universal app, signature (see below), checks, then `mac/dist/KeyJaya-Setup.pkg` and `KeyJaya-Setup.pkg.sha256`. Does not install anything, quit KeyJaya or change your settings. |
 | `bash mac/build.sh` | Developer build for this Mac's architecture; installs into Applications and restarts KeyJaya. |
 | `bash mac/test.sh` | Engine tests (below). |
 
@@ -159,6 +159,27 @@ published (for example `v1.9.12`, with the Windows installer attached as usual),
 adds `KeyJaya-Setup.pkg` and its `.sha256` to that same release a few minutes later. It
 requires the tag to match `VERSION`, never creates a release, and leaves other assets alone.
 A manual run can also attach to an existing release tag.
+
+### Signing certificate (optional, recommended for releases)
+
+By default the app is **ad-hoc signed**: no certificate or secret is needed, but every build
+looks like a new app to macOS, so people must allow Accessibility again after each update.
+Signing every build with the **same certificate** fixes that. A free self-signed one is
+enough; it doesn't need an Apple Developer account. It does not notarize the app, so the
+first-install "Not Opened" warning stays the same.
+
+1. Once, on any Mac: `bash mac/scripts/make-signing-cert.sh`. This makes a "KeyJaya Signing"
+   certificate in `mac/build/signing/` (private, git-ignored) and adds it to that Mac's
+   keychain. From then on `build.sh` and `package.sh` on that Mac sign with it (macOS may ask
+   once whether codesign may use the key: click **Always Allow**).
+2. For GitHub releases, add two repository secrets (**Settings → Secrets and variables →
+   Actions**): `MACOS_SIGNING_P12` = the contents of `KeyJaya-Signing.p12.base64`, and
+   `MACOS_SIGNING_PASSWORD` = the contents of `password.txt`. The workflow then signs with it;
+   pull requests from forks (which can't see secrets) stay ad-hoc.
+
+Keep using one certificate: a new one is a new identity, and users would allow Accessibility
+one more time. Back the files up somewhere private. `KEYJAYA_SIGN_IDENTITY` overrides the
+choice (a certificate name or hash, or `-` for ad-hoc).
 
 ### Tests
 
@@ -191,7 +212,7 @@ Needs only the .NET SDK.
 - Requests `word <word> <mode> <context> <surface>` and `passage <mode> <text> <surface>` return
   the spelling cycle / converted passage with KeyJaya's italic and roman spans.
 - `scripts/common.sh`: the shared build steps (engine publish per architecture, universal
-  Swift app, icon, bundle, ad-hoc signing, engine smoke test). Engine changes made for
+  Swift app, icon, bundle, signing, engine smoke test). Engine changes made for
   Windows reach the Mac on the next build.
 
 - More requests: `script <mode> <text> <surface>` (the output keys, via `ConvertSource`),

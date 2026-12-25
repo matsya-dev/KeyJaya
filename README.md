@@ -128,7 +128,7 @@ More in the [Mac guide](mac/README.md).
 | Word shortcut conflict check | ✓ | — |
 | Start at sign-in, pause | ✓ | ✓ |
 | Installer | `KeyJaya-Setup-v….exe` | `KeyJaya-Setup.pkg` (universal) |
-| Code signing | unsigned | ad-hoc signed, not notarized |
+| Code signing | unsigned | ad-hoc signed by default (optional fixed certificate), not notarized |
 
 ## macOS security warning
 

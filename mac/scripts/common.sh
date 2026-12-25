@@ -92,13 +92,34 @@ assemble_app() {
   xattr -cr "$app" 2>/dev/null || true   # build-machine metadata only; not a downloaded file
 }
 
-# Ad-hoc signature (no Apple Developer account or secrets). Engines first, then the app.
+# Which identity signs the app. In order:
+#   1. KEYJAYA_SIGN_IDENTITY (a certificate name or SHA-1 hash; "-" forces ad-hoc),
+#   2. a "KeyJaya Signing" certificate in the keychain (made by mac/scripts/make-signing-cert.sh),
+#   3. ad-hoc ("-"): no certificate needed, but every build looks like a new app to macOS,
+#      so Accessibility has to be allowed again after each update.
+# A certificate (even a free self-signed one) keeps the same identity across builds, so
+# macOS remembers the Accessibility permission. It does not notarize the app or change
+# what Gatekeeper shows the first time.
+resolve_sign_identity() {
+  if [ -n "${KEYJAYA_SIGN_IDENTITY:-}" ]; then
+    SIGN_IDENTITY="$KEYJAYA_SIGN_IDENTITY"
+  else
+    SIGN_IDENTITY="$(security find-identity -p codesigning 2>/dev/null |
+      awk '/"KeyJaya Signing"/ { print $2; exit }')"
+    [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY="-"
+  fi
+  if [ "$SIGN_IDENTITY" = "-" ]; then SIGN_KIND="ad-hoc"; else SIGN_KIND="certificate"; fi
+}
+
+# Engines first, then the app. No timestamp: a self-signed certificate has no Apple timestamp.
 sign_app() {
   local app="$1"
+  resolve_sign_identity
   find "$app/Contents/Resources/engine" -type f -perm +111 -print0 |
-    xargs -0 -n1 codesign --force --sign - || fail "Signing the engine failed."
-  codesign --force --sign - --identifier "$BUNDLE_ID" "$app" || fail "Signing the app failed."
+    xargs -0 -n1 codesign --force --timestamp=none --sign "$SIGN_IDENTITY" || fail "Signing the engine failed."
+  codesign --force --timestamp=none --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$app" || fail "Signing the app failed."
   codesign --verify --strict "$app" || fail "The app signature does not verify."
+  echo "Signed ($SIGN_KIND)."
 }
 
 # engine_smoke <engine executable> <app Resources dir>
