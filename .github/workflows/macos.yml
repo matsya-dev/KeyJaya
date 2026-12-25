@@ -36,7 +36,9 @@ concurrency:
 jobs:
   build:
     name: Build KeyJaya-Setup.pkg
-    runs-on: macos-15
+    # Built on an Intel Mac: it compiles the universal app and both engines just the same, and
+    # GitHub's Apple silicon Macs are often queued for a long time (sometimes never start).
+    runs-on: macos-15-intel
     timeout-minutes: 40
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -100,11 +102,11 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  intel:
-    name: Check on an Intel Mac
+  apple-silicon:
+    name: Check on an Apple silicon Mac
     needs: build
-    runs-on: macos-15-intel
-    timeout-minutes: 20
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,8 +125,10 @@ jobs:
 
   attach:
     name: Attach to release
-    needs: [build, intel]
-    if: github.event_name == 'release' || inputs.release_tag != ''
+    needs: [build, apple-silicon]
+    # Waits for the Apple silicon check, but a GitHub queue there can't hold a release back:
+    # the build job has already installed and checked the app (both engines' architectures).
+    if: always() && needs.build.result == 'success' && (github.event_name == 'release' || inputs.release_tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
