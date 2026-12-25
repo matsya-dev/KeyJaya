@@ -1888,20 +1888,50 @@ final class Controller {
     }
 
     /// Resolves Encoding: Automatic from the font at the caret (worker queue).
-    private func mode(for encoding: Encoding, bundle: String) -> String {
+    private func mode(for encoding: Encoding, bundle: String, afterLetter: Bool) -> String {
         guard encoding == .auto else { return encoding.rawValue }
-        let names: [String]
+        var names: [String] = []
         if bundle == Editors.word {
             names = WordScript.run("tell application id \"com.microsoft.Word\" to get name of font object of selection")?.stringValue.map { [$0] } ?? []
         } else if let element = AXText.focusedElement(), let caret = AXText.selectedRange(element) {
             let at = caret.length > 0 ? caret.location : max(0, caret.location - 1)
             names = AXText.fontNames(element, CFRange(location: at, length: 1))
-        } else {
-            names = []
+        }
+        if names.isEmpty && bundle != Editors.word {
+            names = clipboardFontNames(bundle: bundle, afterLetter: afterLetter)
         }
         let resolved = names.isEmpty ? "unicode" : (engine.request(["font"] + names).first ?? "unicode")
         Log.write("auto encoding: fonts \(names) -> \(resolved)")
         return resolved
+    }
+
+    /// For apps that don't report fonts (Pages, InDesign, browsers): copy the letter before the
+    /// caret (or the selection), read its font from the copied rich text, then put the caret and
+    /// the clipboard back. Never in terminals or code editors.
+    private func clipboardFontNames(bundle: String, afterLetter: Bool) -> [String] {
+        if Editors.codeEditors.contains(bundle) { return [] }
+        if Editors.plainApps.contains(bundle) && bundle != "com.adobe.InDesign" { return [] }
+        Controller.waitForModifierRelease()
+        let saved = Clipboard.snapshot()
+        var copied = false
+        if !afterLetter, Clipboard.copySelection(timeout: 0.25) != nil {
+            copied = true                               // a selection: read its first letter's font
+        } else {
+            Keys.press(Keys.left, flags: .maskShift)    // select the letter before the caret
+            usleep(20000)
+            copied = Clipboard.copySelection() != nil
+            Keys.press(Keys.right)                      // caret back where it was
+            usleep(15000)
+        }
+        guard copied else { return [] }
+        let ours = Clipboard.changeCount
+        let names: [String] = onMain {
+            guard let text = NSPasteboard.general.readObjects(forClasses: [NSAttributedString.self])?.first as? NSAttributedString,
+                  text.length > 0, let font = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont else { return [] }
+            return [font.familyName, font.displayName, font.fontName].compactMap { $0 }
+        }
+        if Clipboard.changeCount == ours { Clipboard.restore(saved) }
+        return names
     }
 
     private func append(_ text: String) {
@@ -1922,7 +1952,7 @@ final class Controller {
         let typed = buffer
         busy = true
         worker.async {
-            let mode = self.mode(for: encoding, bundle: Editors.frontmost())
+            let mode = self.mode(for: encoding, bundle: Editors.frontmost(), afterLetter: true)
             guard let replacement = self.engine.request(["letter", String(previous), mode]).first,
                   !replacement.isEmpty else {
                 // Not a letter with diacritic forms: type the key we held back.
@@ -1958,7 +1988,8 @@ final class Controller {
         worker.async {
             // A cycle keeps the encoding it started with; a new conversion reads the font.
             let cycling = current?.kind == .word && (current?.choices.count ?? 0) > 1
-            let mode = cycling ? "unicode" : self.mode(for: encoding, bundle: Editors.frontmost())
+            let afterLetter = typed.last?.isLetter ?? false
+            let mode = cycling ? "unicode" : self.mode(for: encoding, bundle: Editors.frontmost(), afterLetter: afterLetter)
             self.performTap(typed: typed, current: current, mode: mode, italicize: italicize)
         }
     }
