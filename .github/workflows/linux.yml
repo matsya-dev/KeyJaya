@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           arch="$RUNNER_TEMP/arch"
-          mkdir -p "$arch"
+          sudo install -d -o root -g root -m 0755 "$arch"
           image=$(docker create archlinux:base)
           docker export "$image" | sudo tar --numeric-owner -xC "$arch"
           docker rm "$image"
