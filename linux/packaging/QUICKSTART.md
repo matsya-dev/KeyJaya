@@ -52,7 +52,7 @@ Open **KeyJaya → Short triggers…** to browse or search the full list beneath
 3. Type `Rama`. Tap **Left Ctrl** repeatedly for **Rāma**, **Ramā**, **Rāmā**, and the original **Rama**.
 4. Type `s`. Repeatedly press the **backtick** key to cycle through **ṣ**, **ś**, and **s**.
 
-Other factory short triggers include `SP` for **Śrīla Prabhupāda**, `BG` for **Bhagavad-gītā**, and `6G` for **six Gosvāmīs**. See the [full trigger list](dict/SHORT-TRIGGERS.md). Type the complete case-sensitive trigger and tap Left Ctrl. The caret can also be inside the trigger, or you can select it in full. For example, `sp` is not the `SP` shortcut.
+Other factory short triggers include `SP` for **Śrīla Prabhupāda**, `BG` for **Bhagavad-gītā**, and `6G` for **six Gosvāmīs**. See the [full trigger list](../dict/SHORT-TRIGGERS.md). Type the complete case-sensitive trigger and tap Left Ctrl. The caret can also be inside the trigger, or you can select it in full. For example, `sp` is not the `SP` shortcut.
 
 Type `BG1.1` and tap **Left Ctrl** to insert the verse, type `BG1.1-3` for verses 1 through 3, or add `T` for translation only or `VT` for verse and translation together. Add a final `R` to include the citation, as in `BG1.1VTR` or `BG1.1-3VTR`. For a 200-verse range with a citation, use `CC1.17.1-200R`. An immediate **Backspace** restores the reference and leaves the caret at its end. Long-range undo in Qt 6 uses the KeyJaya input module. Plain uses it after `keyjaya-setup-plain enable`. For another Qt 6 editor, launch it with `QT_IM_MODULE=keyjaya`.
 

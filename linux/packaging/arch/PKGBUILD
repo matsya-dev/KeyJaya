@@ -59,7 +59,7 @@ package() {
     install -Dm644 "$source/addon/qtselectionprotocol.hpp" "$docs/qt-source/addon/qtselectionprotocol.hpp"
     install -m644 "$source/addon/controls.hpp" "$source/addon/shortcut.hpp" "$docs/qt-source/addon/"
     cp -R "$source/qt" "$docs/qt-source/qt"
-    install -Dm644 "keyjaya-linux-$pkgver/packaging/QUICKSTART.md" "$docs/QUICKSTART.md"
+    sed 's,(../dict/SHORT-TRIGGERS.md),(dict/SHORT-TRIGGERS.md),g' "$source/packaging/QUICKSTART.md" > "$docs/QUICKSTART.md"
     # Keep the usage and compatibility sections. The final developer section
     # links to the source tree, which is not installed by this package.
     sed -e 's,(docs/word-direct-install.md),(word-direct-install.md),g' -e '/^## Build and test from source$/,$d' "keyjaya-linux-$pkgver/README.md" > "$docs/README.md"

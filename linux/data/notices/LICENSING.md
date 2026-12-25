@@ -3,7 +3,7 @@
 ## Original code
 
 Original KeyJaya code and original project documentation use the MIT license in
-[`LICENSE`](../LICENSE), copyright (c) 2026 matsya-dev. This license does not replace
+[`LICENSE`](LICENSE), copyright (c) 2026 matsya-dev. This license does not replace
 the licenses or rights in third-party dictionaries, scripture, translations,
 book-derived resources, or other separately identified material.
 

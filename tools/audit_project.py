@@ -152,6 +152,7 @@ def run_audit(root: Path, development: bool = False) -> int:
         "defaults",
         "tests",
         "third_party",
+        "linux",
         "tools",
         "docs",
         ".github",
