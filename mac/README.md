@@ -7,8 +7,8 @@ italics follow the same rules on both systems.
 ## Install
 
 1. Download **KeyJaya-Setup.pkg** from the
-   [latest release](https://github.com/matsya-dev/KeyJaya/releases/latest) (under **Assets**).
-   It is attached starting with the first release that includes it.
+   [macOS release](https://github.com/matsya-dev/KeyJaya/releases/tag/mac-v1.9.11) (under **Assets**),
+   or find the newest macOS release on the [Releases page](https://github.com/matsya-dev/KeyJaya/releases).
 2. Open it. If macOS says it can't verify the file, follow the
    [macOS security warning](../README.md#macos-security-warning) steps once.
 3. Click **Continue** and **Install**, and enter your Mac password when asked.
@@ -157,8 +157,12 @@ there (Apple silicon and Intel), checks it, and keeps it as a workflow artifact 
 requests and manual runs (**Actions → macOS installer → Run workflow**). When a release is
 published (for example `v1.9.12`, with the Windows installer attached as usual), the workflow
 adds `KeyJaya-Setup.pkg` and its `.sha256` to that same release a few minutes later. It
-requires the tag to match `VERSION`, never creates a release, and leaves other assets alone.
-A manual run can also attach to an existing release tag.
+requires the version in the tag to match `VERSION` and leaves other assets alone.
+A manual run can also attach to an existing Windows or macOS release tag. To publish a
+standalone macOS release, run **Actions → macOS installer → Run workflow** on `main`, leave
+`release_tag` empty, and enable `publish_mac_release`. After Intel and Apple silicon checks
+pass, the workflow publishes `mac-vVERSION` with the installer and checksum. It does not
+replace the Windows or Linux releases or mark macOS as the repository's latest release.
 
 ### Signing certificate (optional, recommended for releases)
 
