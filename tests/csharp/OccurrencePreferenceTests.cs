@@ -1,5 +1,5 @@
 // Noninteractive regressions: learning a preference only across distinct word occurrences.
-// Run: .\test.ps1 -Suite OccurrencePreferenceTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite OccurrencePreferenceTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 

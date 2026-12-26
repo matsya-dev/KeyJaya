@@ -1,5 +1,5 @@
 // Noninteractive regressions: process/session/path ownership for replacement of an earlier resident.
-// Run: .\test.ps1 -Suite ResidentReplacementTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ResidentReplacementTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

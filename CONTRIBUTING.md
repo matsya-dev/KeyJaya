@@ -12,6 +12,17 @@ Automatic [scratch cleanup and evidence retention](docs/OUTPUT_CLEANUP.md) keep
 repeated builds and isolated tests bounded. Use `-KeepArtifacts` only when a full
 fixture is needed for inspection.
 
+## Repository layout
+
+- `windows/`: Windows application source, build, packaging and test entry points.
+- `mac/`: macOS application, engine adapter and installer.
+- `linux/`: self-contained Linux implementation and packaging.
+- `shared/engine/`: conversion sources compiled unchanged by Windows and macOS.
+- `data/`, `assets/`, `defaults/`, `third_party/`: shared runtime and licensed resources. Keep the existing byte-exact data layout and runtime paths intact.
+- `docs/`, `tests/`, `tools/` and `.github/`: repository documentation, regression suites, development tools and CI.
+
+From the repository root, use `./windows/build.ps1` and `./windows/test.ps1` on Windows, `bash mac/test.sh` on macOS, or `./linux/bin/test` on Linux. See each platform's build guide for prerequisites.
+
 ## Working on code
 
 - Keep runtime code compatible with C# 5 and .NET Framework 4.8. The resident is
@@ -30,8 +41,8 @@ fixture is needed for inspection.
 ## Checks before review
 
 ```powershell
-./test.ps1
-./test.ps1 -Full
+./windows/test.ps1
+./windows/test.ps1 -Full
 python -m unittest discover -s tests/python -v
 python tools/check_docs.py
 python tools/fetch_hindi_sources.py --check
@@ -50,7 +61,7 @@ Optional formatting tools:
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m black --check package.py tools tests/python
+python -m black --check windows/package.py tools tests/python
 pwsh -File tools/format_csharp.ps1 -Check
 ```
 

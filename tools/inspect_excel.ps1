@@ -9,7 +9,7 @@ in existing Excel windows, with a three-second provider deadline.
 param([switch]$ReadOnly)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $projectRoot 'build-common.ps1')
+. (Join-Path $projectRoot 'windows/build-common.ps1')
 $run = Join-Path $projectRoot ('out/excel-capabilities/' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $run -Force | Out-Null
 $runner = Join-Path $run 'ExcelCapabilities.exe'

@@ -1,5 +1,5 @@
 // Noninteractive regressions: corpus spelling variants across output encodings.
-// Run: .\test.ps1 -Suite CorpusCycleTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite CorpusCycleTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Text;

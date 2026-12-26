@@ -35,7 +35,7 @@ def source_only_files(root: Path) -> frozenset[str]:
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "keyjaya_payload_policy", ROOT / "package.py"
+        "keyjaya_payload_policy", ROOT / "windows/package.py"
     )
     policy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(policy)
@@ -208,7 +208,7 @@ def run_verification(root: Path, target: Path | None = None, keep_artifacts: boo
     spec = importlib.util.spec_from_file_location("keyjaya_workspace", Path(__file__).with_name("temporary_workspace.py"))
     workspace = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(workspace)
-    sources = [p for p in [root / "tools/verify_build.py", root / "package.py", root / "data/manifest.json"] if p.is_file()]
+    sources = [p for p in [root / "tools/verify_build.py", root / "windows/package.py", root / "data/manifest.json"] if p.is_file()]
     with workspace.Workspace(root, keep=keep_artifacts, sources=sources) as work:
         summary = verify_build(root, work.path / "install")
         destination = root / "out/verification/build-results.json"

@@ -1,5 +1,5 @@
 // Noninteractive regressions: content/range proofs across asynchronous and rich-text provider boundaries.
-// Run: .\test.ps1 -Suite SelectionAnchorTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite SelectionAnchorTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

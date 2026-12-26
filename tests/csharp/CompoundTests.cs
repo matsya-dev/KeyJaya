@@ -1,5 +1,5 @@
 // Noninteractive regressions: recognized compounds, component spellings, and prose styling.
-// Run: .\test.ps1 -Suite CompoundTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite CompoundTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Linq;
 using System.Collections.Generic;

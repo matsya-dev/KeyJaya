@@ -1,5 +1,5 @@
 // Noninteractive regressions: native event structures, modifier balance, queue ownership, and replay models.
-// Run: .\test.ps1 -Suite NativeKeyTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite NativeKeyTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Reflection;
 using System.Runtime.InteropServices;

@@ -14,8 +14,8 @@
     <StartupObject>KeyJaya.MacEngineTests</StartupObject>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <NoWarn>$(NoWarn);CS0168;CS0219;CS0414;CS0649;CS0169;CS8981;CA1416;CS7022</NoWarn>
-    <KeyJayaSrc Condition="'$(KeyJayaSrc)' == ''">$(MSBuildThisFileDirectory)../../src</KeyJayaSrc>
-    <KeyJayaTests Condition="'$(KeyJayaTests)' == ''">$(KeyJayaSrc)/../tests</KeyJayaTests>
+    <KeyJayaSrc Condition="'$(KeyJayaSrc)' == ''">$(MSBuildThisFileDirectory)../../shared/engine</KeyJayaSrc>
+    <KeyJayaTests Condition="'$(KeyJayaTests)' == ''">$(KeyJayaSrc)/../../tests</KeyJayaTests>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(KeyJayaSrc)/Core.cs;$(KeyJayaSrc)/IndexedStore.cs;$(KeyJayaSrc)/Configuration.cs;$(KeyJayaSrc)/ControlItalics.cs;$(KeyJayaSrc)/CopiedConversion.cs;$(KeyJayaSrc)/Hindi.cs;$(KeyJayaSrc)/IndicScripts.cs;$(KeyJayaSrc)/Itrans.cs;$(KeyJayaSrc)/Number.cs;$(KeyJayaSrc)/Vocabulary.cs;$(KeyJayaSrc)/SingleLetters.cs;$(KeyJayaSrc)/SelectionFormatting.cs" />

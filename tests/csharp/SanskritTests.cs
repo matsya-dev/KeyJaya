@@ -1,5 +1,5 @@
 // Noninteractive regressions: large corpus recognition with explicit English-collision exclusions.
-// Run: .\test.ps1 -Suite SanskritTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite SanskritTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;

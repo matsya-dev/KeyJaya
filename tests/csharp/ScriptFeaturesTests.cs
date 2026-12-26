@@ -1,5 +1,5 @@
 // Noninteractive regressions: mixed scripts, preferred/context spellings, precise mode, and validation.
-// Run: .\test.ps1 -Suite ScriptFeaturesTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ScriptFeaturesTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Text;

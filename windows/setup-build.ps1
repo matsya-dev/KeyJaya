@@ -11,10 +11,10 @@ param(
     [string]$OutputPath = ''
 )
 $ErrorActionPreference = 'Stop'
-$taskRoot = $PSScriptRoot
+$taskRoot = Split-Path $PSScriptRoot -Parent
 $kjRelease = if ($ReleaseRoot) { [IO.Path]::GetFullPath($ReleaseRoot) } else { Join-Path $taskRoot 'release' }
 $kjPayload = if ($PayloadPath) { [IO.Path]::GetFullPath($PayloadPath) } else { Join-Path $taskRoot 'payload.zip' }
-$kjSource = [IO.File]::ReadAllText((Join-Path $taskRoot 'src/Core.cs'))
+$kjSource = [IO.File]::ReadAllText((Join-Path $taskRoot 'shared/engine/Core.cs'))
 $kjVersion = [regex]::Match($kjSource, 'Current\s*=\s*"([^"]+)"').Groups[1].Value
 if (!$kjVersion -or ([IO.File]::ReadAllText((Join-Path $kjRelease 'VERSION')).Trim() -ne $kjVersion)) {
     throw 'Setup payload version must match current source'
@@ -30,14 +30,14 @@ $setupReferences = @(
     '/r:System.Drawing.dll'
     ('/r:' + (Join-Path $framework 'System.IO.Compression.dll'))
 )
-. (Join-Path $taskRoot 'build-common.ps1')
+. (Join-Path $taskRoot 'windows/build-common.ps1')
 $setupArguments = @(
     '/nologo'
     '/optimize+'
     '/platform:x64'
     '/target:winexe'
     '/main:KeyJaya.Setup'
-    ('/win32manifest:' + (Join-Path $taskRoot 'src/app.manifest'))
+    ('/win32manifest:' + (Join-Path $taskRoot 'windows/src/app.manifest'))
     ('/win32icon:' + (Join-Path $kjRelease 'assets/keyjaya.ico'))
     ('/resource:' + $kjPayload + ',payload.zip')
     ('/out:' + $kjOutput)
@@ -46,4 +46,4 @@ $setupArguments = @(
 if ($LASTEXITCODE -ne 0) { throw 'Setup compilation failed' }
 Write-Output ('Built KeyJaya ' + $kjVersion + ' Setup at ' + $kjOutput)
 
-# Regression executables are produced only by test.ps1, not this build.
+# Regression executables are produced only by windows/test.ps1, not this build.

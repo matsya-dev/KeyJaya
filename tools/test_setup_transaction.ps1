@@ -9,7 +9,7 @@ log directory. Never registers startup, launches a resident, or opens documents.
 param([switch]$KeepArtifacts)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $projectRoot 'build-common.ps1')
+. (Join-Path $projectRoot 'windows/build-common.ps1')
 . (Join-Path $projectRoot 'tools/workspace.ps1')
 $work = New-KjWork $projectRoot 'setup' -KeepArtifacts:$KeepArtifacts
 $success = $false
@@ -35,7 +35,7 @@ try {
 } finally { $archive.Dispose(); $stream.Dispose() }
 
 # Library target has no installer entry point. Use the exact setup source list
-# shared with setup-build.ps1, plus this narrowly scoped integration suite.
+# shared with windows/setup-build.ps1, plus this narrowly scoped integration suite.
 $library = Join-Path $run 'SetupTransactionTests.dll'
 $compilerArguments = @('/nologo', '/target:library', '/platform:x64', '/codepage:65001', '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', ('/r:' + (Join-Path $framework 'System.IO.Compression.dll')), ('/resource:' + $payload + ',payload.zip'), ('/out:' + $library)) + $setupSources + (Join-Path $projectRoot 'tests/integration/SetupRetirementTests.cs')
 $compiled = Invoke-KjLogged $work $compiler $compilerArguments 'library-compiler.txt'

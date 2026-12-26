@@ -10,7 +10,7 @@ Python executable with Pillow available.
 param([string]$Python = 'python')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-. (Join-Path $root 'build-common.ps1')
+. (Join-Path $root 'windows/build-common.ps1')
 
 $app = Join-Path $root 'out/app'
 $assembly = Join-Path $app 'engine/keyjaya-app.exe'

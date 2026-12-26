@@ -11,7 +11,7 @@ also requires a fresh diagnostic session after the uninterrupted trial.
 param()
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-. (Join-Path $root 'build-common.ps1')
+. (Join-Path $root 'windows/build-common.ps1')
 $output = Join-Path $root 'out/word-full-verification'
 $build = Join-Path $output 'build'
 foreach ($directory in @((Join-Path $root 'out'), $output, $build)) {
@@ -23,7 +23,7 @@ try {
     # A previous report must not survive a failed re-preparation as a ready plan.
     $report = Join-Path $output 'preparation.json'
     [ordered]@{ schema=1; status='preparing'; live_tests_run=$false } | ConvertTo-Json | Set-Content -LiteralPath $report -Encoding UTF8
-    $inputs = @($runtime) + @('VERSION','build-common.ps1','src/runtime.manifest','src/keyjaya-app.exe.config','tests/fixtures/word-performance.json','tests/integration/WordPerformanceTests.cs','tests/integration/WordPerformanceSupport.cs','tests/integration/NativeWordBindingTests.cs','tests/contracts/WordPerformanceContracts.cs','tests/integration/ModernWordCommentTests.cs','tests/integration/ModernWordSetup.cs','tests/integration/ModernWordPanel.cs','tests/contracts/ModernWordSetupTests.cs','tests/integration/WordRecoveryFixture.cs','tools/test_word_performance.ps1','tools/test_word_modern.ps1','tools/prepare_word_verification.ps1' | ForEach-Object { Join-Path $root $_ })
+    $inputs = @($runtime) + @('VERSION','windows/build-common.ps1','windows/src/runtime.manifest','windows/src/keyjaya-app.exe.config','tests/fixtures/word-performance.json','tests/integration/WordPerformanceTests.cs','tests/integration/WordPerformanceSupport.cs','tests/integration/NativeWordBindingTests.cs','tests/contracts/WordPerformanceContracts.cs','tests/integration/ModernWordCommentTests.cs','tests/integration/ModernWordSetup.cs','tests/integration/ModernWordPanel.cs','tests/contracts/ModernWordSetupTests.cs','tests/integration/WordRecoveryFixture.cs','tools/test_word_performance.ps1','tools/test_word_modern.ps1','tools/prepare_word_verification.ps1' | ForEach-Object { Join-Path $root $_ })
     $sources = @($inputs | Select-Object -Unique | ForEach-Object { [ordered]@{ relative=$_.Substring($root.Length + 1); sha256=(Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash } })
     $bodyLines = @(& (Join-Path $root 'tools/test_word_performance.ps1') -Iterations 3 -Warmups 1)
     $bodyLines | Set-Content -LiteralPath (Join-Path $output 'body-preparation.txt') -Encoding UTF8
@@ -46,10 +46,10 @@ try {
     if (!(Test-Path -LiteralPath $normalFolder)) { New-Item -ItemType Directory -Path $normalFolder | Out-Null }
     if ((Get-Item -LiteralPath $normalFolder).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Normal candidate output must not be linked.' }
     $normal = Join-Path $normalFolder 'keyjaya-app.exe'
-    $arguments = @('/nologo','/optimize+','/platform:x64','/codepage:65001','/langversion:5','/target:winexe','/r:System.Web.Extensions.dll',('/win32manifest:' + (Join-Path $root 'src/runtime.manifest')),'/main:KeyJaya.Program',('/out:' + $normal)) + $references + $runtime
+    $arguments = @('/nologo','/optimize+','/platform:x64','/codepage:65001','/langversion:5','/target:winexe','/r:System.Web.Extensions.dll',('/win32manifest:' + (Join-Path $root 'windows/src/runtime.manifest')),'/main:KeyJaya.Program',('/out:' + $normal)) + $references + $runtime
     & $compiler @arguments
     if ($LASTEXITCODE -ne 0) { throw 'Normal diagnostic candidate compilation failed.' }
-    Copy-Item -LiteralPath (Join-Path $root 'src/keyjaya-app.exe.config') -Destination ($normal + '.config') -Force
+    Copy-Item -LiteralPath (Join-Path $root 'windows/src/keyjaya-app.exe.config') -Destination ($normal + '.config') -Force
     # --version returns before all resident/UI/provider/profile initialization.
     $version = Start-Process -FilePath $normal -ArgumentList '--version' -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $output 'version.txt') -RedirectStandardError (Join-Path $output 'version-stderr.txt')
     $null = $version.Handle
@@ -61,10 +61,10 @@ try {
     $recovery = Join-Path $build 'keyjaya-app.exe'
     if (Test-Path -LiteralPath (Join-Path $build 'silent-focus-once.flag')) { throw 'An armed recovery fixture must be retired explicitly before rebuilding.' }
     $fixture = Join-Path $root 'tests/integration/WordRecoveryFixture.cs'
-    $arguments = @('/nologo','/optimize+','/platform:x64','/codepage:65001','/langversion:5','/r:System.Web.Extensions.dll',('/win32manifest:' + (Join-Path $root 'src/runtime.manifest')),'/main:KeyJaya.WordRecoveryFixture',('/out:' + $recovery)) + $references + $runtime + @($fixture)
+    $arguments = @('/nologo','/optimize+','/platform:x64','/codepage:65001','/langversion:5','/r:System.Web.Extensions.dll',('/win32manifest:' + (Join-Path $root 'windows/src/runtime.manifest')),'/main:KeyJaya.WordRecoveryFixture',('/out:' + $recovery)) + $references + $runtime + @($fixture)
     & $compiler @arguments
     if ($LASTEXITCODE -ne 0) { throw 'Recovery fixture compilation failed.' }
-    Copy-Item -LiteralPath (Join-Path $root 'src/keyjaya-app.exe.config') -Destination ($recovery + '.config') -Force
+    Copy-Item -LiteralPath (Join-Path $root 'windows/src/keyjaya-app.exe.config') -Destination ($recovery + '.config') -Force
     foreach ($probe in @('--self-test','--not-authorized')) {
         $name = $probe.TrimStart('-')
         $child = Start-Process -FilePath $recovery -ArgumentList $probe -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $output ($name + '.txt')) -RedirectStandardError (Join-Path $output ($name + '-stderr.txt'))

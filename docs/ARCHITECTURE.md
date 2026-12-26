@@ -1,9 +1,11 @@
 # Code map and editing contracts
 
+This guide describes the Windows resident and the conversion code shared with macOS. See [the repository layout](../CONTRIBUTING.md#repository-layout) for platform boundaries.
+
 KeyJaya compiles into one resident executable plus a separate installer and
 uninstaller. The resident supervises a hidden copy of its executable for Word
-focus events. It does not need a Python process in the background. `build-common.ps1`
-lists the conversion and resident compilation inputs; `setup-build.ps1` lists the
+focus events. It does not need a Python process in the background. `windows/build-common.ps1`
+lists the conversion and resident compilation inputs; `windows/setup-build.ps1` lists the
 installer inputs. Explicit source lists make the contents of each executable
 reviewable.
 
@@ -16,28 +18,28 @@ never manage an installed profile.
 
 | Area | Sources | Responsibility |
 | --- | --- | --- |
-| Startup | `src/Program.cs`, `src/LaunchRequests.cs` | Entry point, single-instance handling, launch requests |
-| Resident | `src/Runtime.cs` | Keyboard decisions, conversion dispatch, UI and editor coordination |
-| Input lifecycle | `src/ResidentInput.cs` | Input-hold ownership, manual/automatic completion, bounded retry and replay acknowledgment |
-| Hook dispatch | `src/InputHookThread.cs` | Dedicated native message thread; installs, dispatches and releases keyboard/mouse hooks away from UI and editor automation |
-| Edit evidence | `src/SafeEdit.cs`, `src/SelectionCommit.cs` | Target/caret validation and commit ownership |
-| Native input | `src/Native.cs` | Windows interop, clipboard ownership and bounded input replay |
-| Conversion policy | `src/Core.cs`, `src/CopiedConversion.cs`, `src/Vocabulary.cs` | Recognition, shared word plans, spelling choices, phrases and scripture |
-| Transliteration | `src/IndicScripts.cs`, `src/Itrans.cs`, `src/Hindi.cs` | Script parsing/output and language-specific policy |
-| Small transforms | `src/SingleLetters.cs`, `src/Number.cs`, `src/ResidentReplacement.cs` | Letter cycles, numbers and correction/replacement decisions |
-| Formatting | `src/SelectionFormatting.cs` | Formatting spans, names and italic exceptions |
-| Ctrl italics policy | `src/ControlItalics.cs` | Individual-word versus passage rules, unchanged-spelling first choices and explicit original-formatting cycle positions |
-| Dictionaries | `src/IndexedStore.cs` | Indexed lookup, exact-key validation, streams and bounded caches |
-| Configuration | `src/Configuration.cs`, `src/ShortcutSettings.cs`, `src/TriggerEditorStore.cs` | Parsing, settings, trigger persistence and migration boundaries |
-| Word shortcut inspection | `src/WordShortcutInspector.cs`, `src/WordShortcutWindow.cs` | User-requested read-only binding metadata in a bounded helper process; navigation differences and KeyJaya overlaps |
-| Host adapters | `src/WordSelection.cs`, `src/InDesignSelection.cs`, `src/InDesignFindField.cs`, `src/InDesignFindSyntax.cs`, `src/ExcelCellField.cs` | Editor-specific selection, font, replacement and undo behavior |
-| Word timing diagnostics | `src/WordNativeTiming.cs` | Opt-in transaction stage/call timings, including direct revision enumeration and COM release, without text, arguments or document names |
-| Word instance binding | `src/WordApplication.cs` | Acquire automation from the requested Word frame; verify window/process ownership and release rejected COM references |
-| Word Navigation query | `src/WordSearchField.cs` | Recognize the owned docked query control, validate its live editor and keep native query text separate from Word document selection |
-| Modern Word comment focus | `src/WordCommentFocus.cs`, `src/WordFocusMonitor.cs` | Isolate UIA focus subscription, supervise its helper, resolve metadata locators, validate live editor/Word ownership and reject the stale body provider |
-| Clipboard backup isolation | `src/ClipboardSnapshot.cs` | Read foreign OLE formats in a bounded STA child; transport typed snapshots without CLR-object deserialization or clipboard writes |
-| UI | `src/TrayMenu.cs`, `src/CheatSheet.cs`, `src/TriggerEditorWindow.cs`, `src/ShortcutWindow.cs`, `src/TrayAppearance.cs`, `src/WindowAppearance.cs` | Tray/windows, theme and monitor scaling |
-| Installation | `src/Setup.cs`, `src/SetupWindow.cs`, `src/InstallTransaction.cs`, `src/ApplicationShortcuts.cs`, `src/EspansoMigration.cs`, `src/Uninstall.cs` | Transactional installation, shortcuts and compatibility cleanup |
+| Startup | `windows/src/Program.cs`, `windows/src/LaunchRequests.cs` | Entry point, single-instance handling, launch requests |
+| Resident | `windows/src/Runtime.cs` | Keyboard decisions, conversion dispatch, UI and editor coordination |
+| Input lifecycle | `windows/src/ResidentInput.cs` | Input-hold ownership, manual/automatic completion, bounded retry and replay acknowledgment |
+| Hook dispatch | `windows/src/InputHookThread.cs` | Dedicated native message thread; installs, dispatches and releases keyboard/mouse hooks away from UI and editor automation |
+| Edit evidence | `windows/src/SafeEdit.cs`, `windows/src/SelectionCommit.cs` | Target/caret validation and commit ownership |
+| Native input | `windows/src/Native.cs` | Windows interop, clipboard ownership and bounded input replay |
+| Conversion policy | `shared/engine/Core.cs`, `shared/engine/CopiedConversion.cs`, `shared/engine/Vocabulary.cs` | Recognition, shared word plans, spelling choices, phrases and scripture |
+| Transliteration | `shared/engine/IndicScripts.cs`, `shared/engine/Itrans.cs`, `shared/engine/Hindi.cs` | Script parsing/output and language-specific policy |
+| Small transforms | `shared/engine/SingleLetters.cs`, `shared/engine/Number.cs`, `windows/src/ResidentReplacement.cs` | Letter cycles, numbers and correction/replacement decisions |
+| Formatting | `shared/engine/SelectionFormatting.cs` | Formatting spans, names and italic exceptions |
+| Ctrl italics policy | `shared/engine/ControlItalics.cs` | Individual-word versus passage rules, unchanged-spelling first choices and explicit original-formatting cycle positions |
+| Dictionaries | `shared/engine/IndexedStore.cs` | Indexed lookup, exact-key validation, streams and bounded caches |
+| Configuration | `shared/engine/Configuration.cs`, `windows/src/ShortcutSettings.cs`, `windows/src/TriggerEditorStore.cs` | Parsing, settings, trigger persistence and migration boundaries |
+| Word shortcut inspection | `windows/src/WordShortcutInspector.cs`, `windows/src/WordShortcutWindow.cs` | User-requested read-only binding metadata in a bounded helper process; navigation differences and KeyJaya overlaps |
+| Host adapters | `windows/src/WordSelection.cs`, `windows/src/InDesignSelection.cs`, `windows/src/InDesignFindField.cs`, `windows/src/InDesignFindSyntax.cs`, `windows/src/ExcelCellField.cs` | Editor-specific selection, font, replacement and undo behavior |
+| Word timing diagnostics | `windows/src/WordNativeTiming.cs` | Opt-in transaction stage/call timings, including direct revision enumeration and COM release, without text, arguments or document names |
+| Word instance binding | `windows/src/WordApplication.cs` | Acquire automation from the requested Word frame; verify window/process ownership and release rejected COM references |
+| Word Navigation query | `windows/src/WordSearchField.cs` | Recognize the owned docked query control, validate its live editor and keep native query text separate from Word document selection |
+| Modern Word comment focus | `windows/src/WordCommentFocus.cs`, `windows/src/WordFocusMonitor.cs` | Isolate UIA focus subscription, supervise its helper, resolve metadata locators, validate live editor/Word ownership and reject the stale body provider |
+| Clipboard backup isolation | `windows/src/ClipboardSnapshot.cs` | Read foreign OLE formats in a bounded STA child; transport typed snapshots without CLR-object deserialization or clipboard writes |
+| UI | `windows/src/TrayMenu.cs`, `windows/src/CheatSheet.cs`, `windows/src/TriggerEditorWindow.cs`, `windows/src/ShortcutWindow.cs`, `windows/src/TrayAppearance.cs`, `windows/src/WindowAppearance.cs` | Tray/windows, theme and monitor scaling |
+| Installation | `windows/src/Setup.cs`, `windows/src/SetupWindow.cs`, `windows/src/InstallTransaction.cs`, `windows/src/ApplicationShortcuts.cs`, `windows/src/EspansoMigration.cs`, `windows/src/Uninstall.cs` | Transactional installation, shortcuts and compatibility cleanup |
 
 Some policy classes are partial declarations. Follow their shared state and
 initialization order before moving members. `SafeEdit`, `Program`, and
@@ -509,7 +511,7 @@ Shared seek/read operations and cache access are synchronized. Preserve paired
 
 Python commands expose import-safe functions and a `main()` entry point. Importing
 a tool must not parse the caller's arguments, perform downloads, create archives,
-render images or execute an installer. `package.py` excludes personal state;
+render images or execute an installer. `windows/package.py` excludes personal state;
 `audit_project.py` checks source/data integrity; `verify_build.py` is an explicit
 isolated installer test. Documentation renderers illustrate verified engine output
 and do not record a live editor.

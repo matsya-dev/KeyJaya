@@ -1,5 +1,5 @@
 // Noninteractive regressions: dialect aliases, token ambiguity, corpus samples, and generated phoneme sequences.
-// Run: .\test.ps1 -Suite ItransTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ItransTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Text;

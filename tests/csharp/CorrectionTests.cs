@@ -1,5 +1,5 @@
 // Noninteractive regressions: spelling/contraction dictionary behavior over completed-word inputs.
-// Run: .\test.ps1 -Suite CorrectionTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite CorrectionTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Text;

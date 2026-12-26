@@ -22,7 +22,7 @@ read_version() {
 check_tools() {
   command -v swiftc >/dev/null 2>&1 || fail "Apple's developer tools are missing. Run:  xcode-select --install"
   command -v dotnet >/dev/null 2>&1 || fail ".NET 8 SDK is missing. Install it from https://dotnet.microsoft.com/download (or: brew install --cask dotnet-sdk)."
-  [ -f "$ROOT/src/Core.cs" ] && [ -d "$ROOT/data" ] || fail "Run this from a KeyJaya checkout (../src and ../data are missing)."
+  [ -f "$ROOT/shared/engine/Core.cs" ] && [ -d "$ROOT/data" ] || fail "Run this from a KeyJaya checkout (../shared/engine and ../data are missing)."
 }
 
 # publish_engine <osx-arm64|osx-x64> <output dir>
@@ -33,7 +33,7 @@ publish_engine() {
   rm -rf "$out"
   dotnet publish "$MAC_DIR/engine/KeyJayaEngine.csproj" -c Release -r "$rid" --self-contained true \
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true \
-    -p:DebugType=none -p:KeyJayaSrc="$ROOT/src" ${NUGET_SOURCE:+--source "$NUGET_SOURCE"} \
+    -p:DebugType=none -p:KeyJayaSrc="$ROOT/shared/engine" ${NUGET_SOURCE:+--source "$NUGET_SOURCE"} \
     -o "$out" --nologo -v quiet || fail "Publishing the $rid engine failed."
   [ -x "$out/keyjaya-engine" ] || fail "The $rid engine was not produced."
 }

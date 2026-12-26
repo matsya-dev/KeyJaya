@@ -2,6 +2,18 @@
 # Dot-sourcing declares paths only; it must not compile, install, or start anything.
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $framework = Split-Path $compiler
+$kjWindowsSource = Join-Path $PSScriptRoot 'src'
+$kjSharedSource = Join-Path (Split-Path $PSScriptRoot -Parent) 'shared/engine'
+# Exactly the files also compiled by the macOS engine project.
+$kjSharedSourceNames = @(
+    'Core', 'IndexedStore', 'Configuration', 'ControlItalics', 'CopiedConversion',
+    'Hindi', 'IndicScripts', 'Itrans', 'Number', 'Vocabulary', 'SingleLetters',
+    'SelectionFormatting'
+)
+function Get-KjProductionSource([string]$Name) {
+    $directory = if ($Name -in $kjSharedSourceNames) { $kjSharedSource } else { $kjWindowsSource }
+    Join-Path $directory ($Name + '.cs')
+}
 
 # Conversion/configuration code has no dependency on the resident entry point.
 $coreNames = @(
@@ -20,7 +32,7 @@ $coreNames = @(
     'SelectionFormatting'
     'ControlItalics'
 )
-$core = $coreNames | ForEach-Object { Join-Path $PSScriptRoot ('src/' + $_ + '.cs') }
+$core = $coreNames | ForEach-Object { Get-KjProductionSource $_ }
 
 # Preserve the relative ordering of partial Core declarations. Editor adapters and
 # orchestration are separate source files, but still compile into one resident.
@@ -56,7 +68,7 @@ $runtimeNames = @(
     'ResidentInput'
     'Program'
 )
-$runtime = $core + ($runtimeNames | ForEach-Object { Join-Path $PSScriptRoot ('src/' + $_ + '.cs') })
+$runtime = $core + ($runtimeNames | ForEach-Object { Get-KjProductionSource $_ })
 $references = @(
     '/r:System.Windows.Forms.dll'
     '/r:System.Drawing.dll'
@@ -74,4 +86,4 @@ $setupSourceNames = @(
     'SetupWindow', 'EspansoMigration', 'InstallTransaction', 'DistributionFiles',
     'ApplicationShortcuts'
 )
-$setupSources = $setupSourceNames | ForEach-Object { Join-Path $PSScriptRoot ('src/' + $_ + '.cs') }
+$setupSources = $setupSourceNames | ForEach-Object { Get-KjProductionSource $_ }

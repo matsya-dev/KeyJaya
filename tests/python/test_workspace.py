@@ -91,13 +91,13 @@ class WorkspaceTests(unittest.TestCase):
         shell = shutil.which("powershell")
         if shell is None:
             self.skipTest("Windows PowerShell unavailable")
-        for name in ["test.ps1", "tools/workspace.ps1"]:
+        for name in ["windows/test.ps1", "tools/workspace.ps1"]:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
         for name, text in {
-            "build-common.ps1": "$compiler=Join-Path $PSScriptRoot 'bad-compiler.ps1'; $runtime=@(); $references=@()",
-            "bad-compiler.ps1": "Write-Output 'deliberate compiler failure'; $global:LASTEXITCODE=17",
+            "windows/build-common.ps1": "$compiler=Join-Path $PSScriptRoot 'bad-compiler.ps1'; $runtime=@(); $references=@()",
+            "windows/bad-compiler.ps1": "Write-Output 'deliberate compiler failure'; $global:LASTEXITCODE=17",
             "tests/suites.json": '["EllipsisTests"]',
             "tests/csharp/EllipsisTests.cs": "class Dummy {}",
             "tests/fixtures/english-guard.txt": "English",
@@ -109,7 +109,7 @@ class WorkspaceTests(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text)
         result = subprocess.run(
-            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self.root / "test.ps1"), "-Suite", "EllipsisTests"],
+            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self.root / "windows/test.ps1"), "-Suite", "EllipsisTests"],
             capture_output=True, text=True, timeout=60,
             env={k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"},
         )

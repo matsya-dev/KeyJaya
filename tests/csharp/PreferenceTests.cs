@@ -1,5 +1,5 @@
 // Noninteractive regressions: spelling-choice persistence, voting, and original clipboard semantics.
-// Run: .\test.ps1 -Suite PreferenceTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite PreferenceTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Text;

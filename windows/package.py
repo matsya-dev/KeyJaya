@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import zipfile
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 EXCLUDED_DIRECTORIES = frozenset({"logs", "state", "backups"})
 EXCLUDED_FILES = frozenset(
     {
@@ -73,7 +73,7 @@ def included(relative: Path, source_only: frozenset[str] = frozenset()) -> bool:
 def create_payload(release: Path, output: Path, root: Path = ROOT) -> None:
     """Package sorted inputs only when their version matches the source engine."""
     release = release.resolve()
-    source = (root / "src/Core.cs").read_text(encoding="utf-8-sig")
+    source = (root / "shared/engine/Core.cs").read_text(encoding="utf-8-sig")
     match = re.search(r'Current\s*=\s*"([^"]+)"', source)
     if match is None:
         raise ValueError("Current source version was not found")

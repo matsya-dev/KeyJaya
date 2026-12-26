@@ -1,5 +1,5 @@
 // Noninteractive regressions: abbreviation priority, one-time upgrades, Ctrl scripture, and paired ranges.
-// Run: .\test.ps1 -Suite CtrlShortTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite CtrlShortTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;

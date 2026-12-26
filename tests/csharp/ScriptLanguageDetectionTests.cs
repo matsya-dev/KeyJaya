@@ -1,5 +1,5 @@
 // Noninteractive regressions: Hindi context and Sanskrit-default final-vowel decisions.
-// Run: .\test.ps1 -Suite ScriptLanguageDetectionTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ScriptLanguageDetectionTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

@@ -1,5 +1,5 @@
 // Noninteractive regressions: configuration compatibility, strict parsing, reload safety, and shared conversion plans.
-// Run: .\test.ps1 -Suite StandaloneTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite StandaloneTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Text;

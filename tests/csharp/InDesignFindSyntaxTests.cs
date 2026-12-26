@@ -1,5 +1,5 @@
 // Noninteractive regressions: GREP literal spans, escapes, classes, and replacement references.
-// Run: .\test.ps1 -Suite InDesignFindSyntaxTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite InDesignFindSyntaxTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

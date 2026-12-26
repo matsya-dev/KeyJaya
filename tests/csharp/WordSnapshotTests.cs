@@ -1,5 +1,5 @@
 // Noninteractive regressions: Word edit/format snapshots, revision safety, and restoration models.
-// Run: .\test.ps1 -Suite WordSnapshotTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite WordSnapshotTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

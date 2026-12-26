@@ -17,7 +17,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-. (Join-Path $root 'build-common.ps1')
+. (Join-Path $root 'windows/build-common.ps1')
 . (Join-Path $root 'tools/workspace.ps1')
 $work = New-KjWork $root 'benchmarks' -KeepArtifacts:$KeepArtifacts
 $success = $false

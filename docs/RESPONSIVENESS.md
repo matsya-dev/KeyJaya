@@ -37,7 +37,7 @@ a fresh run directory and never overwrites an earlier report.
 ## Shared editor contracts
 
 ```powershell
-./test.ps1 -Suite SelectionTests
+./windows/test.ps1 -Suite SelectionTests
 ```
 
 The existing selection suite additionally runs the same nine scenarios through

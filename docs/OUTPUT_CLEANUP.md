@@ -9,13 +9,13 @@ unmarked output are outside this policy.
 
 ## Default behavior
 
-- `test.ps1` puts its fixture, copied inputs, runner and all neighboring C# test
+- `windows/test.ps1` puts its fixture, copied inputs, runner and all neighboring C# test
   artifacts in the same workspace. After each successful suite it removes those
   files, including the distribution/rollback copies that previously accumulated.
   Each suite starts with fresh data/configuration. Logs and `results.json` remain
   in `out/reports/tests/<run-id>`; the usual latest `out/tests/*.txt` and
   `out/tests/results.json` paths remain available to CI and local tools.
-- `build.ps1` compiles and packages in a private stage. It publishes the app tree,
+- `windows/build.ps1` compiles and packages in a private stage. It publishes the app tree,
   payload and installer only after the requested build succeeds. An output
   receipt records their exact hashes. Replacement refuses edited, unmarked,
   linked or running app output. A failed promotion restores the prior outputs;
@@ -63,8 +63,8 @@ CI uploads `out/reports/`, including compact failure evidence.
 ## Keeping a full fixture deliberately
 
 ```powershell
-./test.ps1 -Suite StandaloneTests -KeepArtifacts
-./build.ps1 -AppOnly -KeepArtifacts
+./windows/test.ps1 -Suite StandaloneTests -KeepArtifacts
+./windows/build.ps1 -AppOnly -KeepArtifacts
 ./tools/benchmark.ps1 -Check -KeepArtifacts
 python tools/verify_build.py --keep-artifacts
 python tools/verify_build.py --target out/verification/inspection/install --keep-artifacts

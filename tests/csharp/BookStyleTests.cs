@@ -1,5 +1,5 @@
 // Noninteractive regressions: BBT/BVT italics, name/title context, and approved roman exceptions.
-// Run: .\test.ps1 -Suite BookStyleTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite BookStyleTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;

@@ -13,7 +13,7 @@ param([switch]$AllowDesktop, [ValidateSet('All','Panel','PanelReply','Contextual
     [string]$ResidentRoot = '', [string]$ResidentAssembly = '', [ValidateRange(15,600)][int]$TimeoutSeconds = 180)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $projectRoot 'build-common.ps1')
+. (Join-Path $projectRoot 'windows/build-common.ps1')
 $run = Join-Path $projectRoot ('out/modern-word-comments/native-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $run | Out-Null
 $runner = Join-Path $run 'ModernWordCommentTests.exe'

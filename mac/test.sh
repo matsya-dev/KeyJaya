@@ -4,4 +4,4 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(cd .. && pwd)"
-dotnet run --project tests/KeyJayaTests.csproj -c Release -p:KeyJayaSrc="$ROOT/src" -- "$ROOT"
+dotnet run --project tests/KeyJayaTests.csproj -c Release -p:KeyJayaSrc="$ROOT/shared/engine" -- "$ROOT"

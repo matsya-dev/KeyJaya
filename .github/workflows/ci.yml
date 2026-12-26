@@ -47,11 +47,11 @@ jobs:
           python -m unittest discover -s tests/python -v
           if ($LASTEXITCODE -ne 0) { throw 'Developer-tool checks failed.' }
       - name: Build verification installer
-        run: ./build.ps1
+        run: ./windows/build.ps1
       - name: Check compiled application
         run: ./tools/verify_app.ps1
       - name: Run all isolated regression suites
-        run: ./test.ps1 -Full
+        run: ./windows/test.ps1 -Full
       - name: Check setup retirement rollback
         run: ./tools/test_setup_transaction.ps1
       - name: Check conversion-engine speed budget

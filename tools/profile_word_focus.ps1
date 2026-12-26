@@ -12,7 +12,7 @@ param([ValidateSet('Baseline','Current')][string]$Mode = 'Current',
     [ValidateRange(0,60)][int]$WaitSeconds = 0)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $projectRoot 'build-common.ps1')
+. (Join-Path $projectRoot 'windows/build-common.ps1')
 if ($Mode -eq 'Current') {
     $library = Join-Path $projectRoot 'out/reliability/KeyJaya.dll'
     New-Item -ItemType Directory -Path (Split-Path $library) -Force | Out-Null

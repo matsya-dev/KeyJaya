@@ -1,5 +1,5 @@
 // Noninteractive regressions: independent English headwords and broad trigger/converter guards.
-// Run: .\test.ps1 -Suite StringentTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite StringentTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;

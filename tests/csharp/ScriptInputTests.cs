@@ -1,5 +1,5 @@
 // Noninteractive regressions: plain/IAST/legacy input accepted by the explicit script shortcuts.
-// Run: .\test.ps1 -Suite ScriptInputTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ScriptInputTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

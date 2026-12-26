@@ -1,5 +1,5 @@
 // Noninteractive regressions: per-span encoding decisions for a selected passage.
-// Run: .\test.ps1 -Suite FontAutoSelectionTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite FontAutoSelectionTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Linq;
 using System.Reflection;

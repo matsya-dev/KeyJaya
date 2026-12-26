@@ -1,5 +1,5 @@
 // Noninteractive regressions: general converter correctness, concurrency, and resource-loading regressions.
-// Run: .\test.ps1 -Suite Tests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite Tests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;

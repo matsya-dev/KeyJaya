@@ -7,7 +7,7 @@ commands are in [Contributing](../CONTRIBUTING.md).
 ## Requirements
 
 - Windows x64 with .NET Framework 4.8 installed.
-- The Framework x64 C# compiler and WPF framework assemblies. `build-common.ps1`
+- The Framework x64 C# compiler and WPF framework assemblies. `windows/build-common.ps1`
   locates these beneath the Windows directory; no Visual Studio solution or NuGet
   restore is currently required.
 - Windows PowerShell 5.1 or newer (PowerShell 7 also works).
@@ -16,26 +16,26 @@ commands are in [Contributing](../CONTRIBUTING.md).
 Run from the repository root:
 
 ```powershell
-.\build.ps1
+.\windows\build.ps1
 ```
 
 If Python uses a different executable, pass its path:
 
 ```powershell
-.\build.ps1 -Python 'C:\Python311\python.exe'
+.\windows\build.ps1 -Python 'C:\Python311\python.exe'
 ```
 
 For an app/uninstaller build without Python or installer packaging:
 
 ```powershell
-.\build.ps1 -AppOnly
+.\windows\build.ps1 -AppOnly
 ```
 
 If PowerShell blocks local scripts, use a process-scoped policy for the command
 rather than changing the machine's permanent policy:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\build.ps1
 ```
 
 ## Outputs
@@ -63,7 +63,7 @@ refused. See [cleanup and evidence retention](OUTPUT_CLEANUP.md) for ownership,
 bounded reports and `-KeepArtifacts`.
 
 Keep the `.exe.config` beside the resident executable. The window DPI behavior
-depends on it and `src/runtime.manifest`.
+depends on it and `windows/src/runtime.manifest`.
 
 `assets/distribution-exclusions.txt` is the single list of source-only files.
 The build and ZIP packager omit those paths, and setup retires previous copies
@@ -92,8 +92,8 @@ are not promised to have identical byte hashes.
 
 ## Changing the version
 
-Update `VERSION`, `Version.Current` in `src/Core.cs`, the assembly/file versions in
-`src/AssemblyInfo.cs`, and both manifest identities together. Test before releasing.
+Update `VERSION`, `Version.Current` in `shared/engine/Core.cs`, the assembly/file versions in
+`windows/src/AssemblyInfo.cs`, and both manifest identities together. Test before releasing.
 `docs/SOURCE_BASELINE.json` records the accepted release's source hashes. The audit
 deliberately detects drift from that baseline. After an intentional reviewed
 source/data update, refresh the corresponding baseline/manifest and version;

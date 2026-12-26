@@ -8,7 +8,7 @@ resident entry point, installs the app, opens documents, or registers hooks.
 param([switch]$KeepArtifacts)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-. (Join-Path $root 'build-common.ps1')
+. (Join-Path $root 'windows/build-common.ps1')
 . (Join-Path $root 'tools/workspace.ps1')
 
 $app = Join-Path $root 'out/app'

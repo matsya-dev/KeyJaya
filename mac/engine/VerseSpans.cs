@@ -1,4 +1,4 @@
-// KeyJaya for Mac: span merging copied verbatim from KeyJaya's src/WordSelection.cs
+// KeyJaya for Mac: span merging copied verbatim from KeyJaya's windows/src/WordSelection.cs
 // (MergeVerseSpans). The rest of WordSelection.cs drives Word for Windows and isn't built here.
 // Merges adjacent forced italic spans separated only by spaces/punctuation, so an inserted verse
 // is one italic run, and never swallows an explicit roman span.

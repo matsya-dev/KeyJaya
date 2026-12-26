@@ -1,5 +1,5 @@
 // Noninteractive regressions: bounded cell reads, formula exclusion, caret positions, and edit-mode targeting.
-// Run: .\test.ps1 -Suite ExcelCellTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ExcelCellTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Diagnostics;
 using System.Threading;

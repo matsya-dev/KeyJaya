@@ -8,7 +8,7 @@ or suppressed, windows activated, clipboard accessed, or resident started.
 param([switch]$AllowDesktop)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $projectRoot 'build-common.ps1')
+. (Join-Path $projectRoot 'windows/build-common.ps1')
 $output = Join-Path $projectRoot 'out/acrobat-search'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $runner = Join-Path $output 'AcrobatControlTapProbe.exe'

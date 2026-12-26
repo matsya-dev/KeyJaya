@@ -1,5 +1,5 @@
 // Noninteractive regressions: lossless trigger editing, disabled/exact forms, restoration, and save conflicts.
-// Run: .\test.ps1 -Suite TriggerEditorTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite TriggerEditorTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Text;

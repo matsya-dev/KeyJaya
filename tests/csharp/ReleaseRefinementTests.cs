@@ -1,5 +1,5 @@
 // Noninteractive regressions: completion boundaries, title context, and accumulated regression cases.
-// Run: .\test.ps1 -Suite ReleaseRefinementTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ReleaseRefinementTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;
