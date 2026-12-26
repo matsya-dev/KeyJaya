@@ -154,10 +154,11 @@ jobs:
 
   attach:
     name: Attach to release
-    needs: [build, apple-silicon]
-    # Waits for the Apple silicon check, but a GitHub queue there can't hold a release back:
-    # the build job has already installed and checked the app (both engines' architectures).
-    if: always() && needs.build.result == 'success' && (github.event_name == 'release' || inputs.release_tag != '')
+    # Only needs the build job, which has already installed and checked the app. The Apple
+    # silicon check runs alongside: GitHub's Apple silicon Macs are sometimes queued for a
+    # long time, and that must not hold a release back.
+    needs: build
+    if: github.event_name == 'release' || inputs.release_tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
