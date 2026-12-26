@@ -4,8 +4,9 @@ name: macOS installer
 # - Pull requests touching the Mac app or the shared engine/data: build + test, keep as an artifact.
 # - Run workflow (manual): the same, optionally attaching to an EXISTING release tag.
 # - Publishing a release (e.g. v1.9.12, the same release as the Windows installer):
-#   attaches KeyJaya-Setup.pkg and its .sha256 to that release. It never creates or
-#   edits a release and never touches other assets.
+#   attaches KeyJaya-Setup.pkg and its .sha256 to that release.
+# - Run workflow with publish_mac_release checked: publish a standalone mac-vVERSION
+#   release from main, with both installer tests passing. Linux releases are ignored.
 
 on:
   release:
@@ -16,6 +17,11 @@ on:
         description: 'Optional: existing release tag to attach the installer to (e.g. v1.9.12). Leave empty to only build.'
         required: false
         default: ''
+      publish_mac_release:
+        description: 'Publish a standalone macOS release (mac-vVERSION) from main after both Mac checks pass. Leave release_tag empty.'
+        required: false
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'mac/**'
@@ -35,6 +41,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'mac-v')
     name: Build KeyJaya-Setup.pkg
     # Built on an Intel Mac: it compiles the universal app and both engines just the same, and
     # GitHub's Apple silicon Macs are often queued for a long time (sometimes never start).
@@ -61,10 +68,16 @@ jobs:
         id: version
         env:
           TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          PUBLISH_MAC: ${{ inputs.publish_mac_release }}
         run: |
+          if [ "$PUBLISH_MAC" = true ] && { [ "$GITHUB_REF" != refs/heads/main ] || [ -n "$TAG" ]; }; then
+            echo '::error::Standalone Mac releases must be built from main with release_tag empty.'
+            exit 1
+          fi
           version="$(tr -d ' \r\n' < VERSION)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ -n "$TAG" ] && [ "${TAG#v}" != "$version" ]; then
+          normalized="${TAG#mac-}"
+          if [ -n "$TAG" ] && { [ "${normalized#v}" != "$version" ] || [[ "$TAG" != v* && "$TAG" != mac-v* ]]; }; then
             echo "::error::Release tag $TAG does not match VERSION $version."
             exit 1
           fi
@@ -178,3 +191,30 @@ jobs:
           gh release view "$TAG" >/dev/null || { echo "::error::No release named $TAG. Create it first; this workflow never creates releases."; exit 1; }
           # --clobber only replaces these two Mac files if a previous run uploaded them.
           gh release upload "$TAG" dist/KeyJaya-Setup.pkg dist/KeyJaya-Setup.pkg.sha256 --clobber
+
+  publish-macos:
+    name: Publish standalone macOS release
+    needs: [build, apple-silicon]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_mac_release == true && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: KeyJaya-Setup-macOS-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Create platform release with installer and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          (cd dist && sha256sum -c KeyJaya-Setup.pkg.sha256)
+          tag="mac-v$VERSION"
+          gh release create "$tag" dist/KeyJaya-Setup.pkg dist/KeyJaya-Setup.pkg.sha256 \
+            --target "$SOURCE_SHA" --latest=false --title "KeyJaya for macOS $VERSION" \
+            --notes "Universal installer for macOS 13 Ventura or later (Apple silicon and Intel). Download KeyJaya-Setup.pkg and verify the SHA-256 checksum before installing. No separate .NET SDK or developer tools are needed. Enable KeyJaya in System Settings → Privacy & Security → Accessibility. The app is not notarized; see the macOS installation and security guidance in the repository README. Windows and Linux have separate releases."
