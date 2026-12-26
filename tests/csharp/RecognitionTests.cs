@@ -1,5 +1,5 @@
 // Noninteractive regressions: corpus recognition and high-confidence aliases without relaxing English protection.
-// Run: .\test.ps1 -Suite RecognitionTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite RecognitionTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;

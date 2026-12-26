@@ -322,7 +322,7 @@ engine benchmark and the separate native-editor smoke test protocol.
 From the repository root:
 
 ```powershell
-.\test.ps1
+.\windows\test.ps1
 ```
 
 The default set covers word/component targeting, slash boundaries, numbers,
@@ -340,13 +340,13 @@ preferences.
 Run one or several suites:
 
 ```powershell
-.\test.ps1 -Suite ItransTests,HindiTests,TriggerEditorTests
+.\windows\test.ps1 -Suite ItransTests,HindiTests,TriggerEditorTests
 ```
 
 Run all 44 included noninteractive suites:
 
 ```powershell
-.\test.ps1 -Full
+.\windows\test.ps1 -Full
 ```
 
 The full set includes large English-guard and dictionary/cycling checks and can
@@ -418,7 +418,7 @@ installed profile or starts a resident. A direct native-runner invocation also
 requires explicit desktop arguments. Preparation records source/binary/fixture
 hashes and both adapter source snapshots. One shared build directory avoids
 repeated runtime/data installations; compact run reports remain under
-`out/word-performance-tests`. Copy a reviewed `src/WordSelection.cs` there before
+`out/word-performance-tests`. Copy a reviewed `windows/src/WordSelection.cs` there before
 changing the adapter when a historical baseline is wanted. Without an explicit
 baseline, both lanes use the same source: this is calibration, never a speedup.
 

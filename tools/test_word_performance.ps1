@@ -29,7 +29,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-. (Join-Path $root 'build-common.ps1')
+. (Join-Path $root 'windows/build-common.ps1')
 $output = Join-Path $root 'out/word-performance-tests'
 $build = Join-Path $output 'build'
 New-Item -ItemType Directory -Path $output,$build -Force | Out-Null
@@ -40,7 +40,7 @@ $lock = [IO.File]::Open((Join-Path $output 'runner.lock'),[IO.FileMode]::OpenOrC
 try {
     $run = Join-Path $output ('run-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $run | Out-Null
-    $selection = Join-Path $root 'src/WordSelection.cs'
+    $selection = Join-Path $root 'windows/src/WordSelection.cs'
     $baseline = if ($BaselineWordSelection) { (Resolve-Path -LiteralPath $BaselineWordSelection).ProviderPath } else { $selection }
     if ([IO.Path]::GetExtension($baseline) -ne '.cs' -or !(Test-Path -LiteralPath $baseline -PathType Leaf)) { throw 'Baseline must be a WordSelection.cs source file.' }
     $baselineCopy = Join-Path $build 'baseline-WordSelection.cs'

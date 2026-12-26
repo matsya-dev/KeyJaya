@@ -1,5 +1,5 @@
 // Noninteractive regressions: slash-separated prose targets versus protected URLs and paths.
-// Run: .\test.ps1 -Suite SlashWordTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite SlashWordTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Linq;
 

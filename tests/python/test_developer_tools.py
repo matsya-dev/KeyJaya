@@ -28,7 +28,7 @@ def load_tool(name, relative):
     return module
 
 
-package = load_tool("keyjaya_package", "package.py")
+package = load_tool("keyjaya_package", "windows/package.py")
 docs = load_tool("keyjaya_docs", "tools/check_docs.py")
 sources = load_tool("keyjaya_sources", "tools/fetch_hindi_sources.py")
 verify = load_tool("keyjaya_verify", "tools/verify_build.py")
@@ -68,7 +68,7 @@ class ImportTests(unittest.TestCase):
 
     def test_imports_do_not_parse_arguments_write_output_or_require_pillow(self):
         paths = [
-            "package.py",
+            "windows/package.py",
             "tools/audit_project.py",
             "tools/check_docs.py",
             "tools/fetch_hindi_sources.py",
@@ -104,7 +104,7 @@ class ImportTests(unittest.TestCase):
 
 class PackageTests(FixtureTest):
     def prepare(self, version="1.2.3"):
-        self.write("src/Core.cs", 'class Version { const string Current = "1.2.3"; }')
+        self.write("shared/engine/Core.cs", 'class Version { const string Current = "1.2.3"; }')
         self.write("release/VERSION", version)
         self.write("release/engine/keyjaya-app.exe", b"fixture engine")
 
@@ -186,7 +186,7 @@ class PackageTests(FixtureTest):
 
     def test_missing_source_version_is_explicit_error(self):
         self.prepare()
-        self.write("src/Core.cs", "// no version")
+        self.write("shared/engine/Core.cs", "// no version")
         with self.assertRaisesRegex(ValueError, "version"):
             package.create_payload(
                 self.root / "release", self.root / "payload.zip", self.root
@@ -311,7 +311,7 @@ class HindiSourceTests(FixtureTest):
 class BuildVerificationTests(FixtureTest):
     def prepare_payload(self):
         self.write("VERSION", "1.2.3")
-        self.write("src/Core.cs", 'class Version { const string Current = "1.2.3"; }')
+        self.write("shared/engine/Core.cs", 'class Version { const string Current = "1.2.3"; }')
         self.write("out/app/VERSION", "1.2.3")
         self.write("out/app/engine/keyjaya-app.exe", b"not executable")
         self.write("out/app/engine/keyjaya-app.exe.config", "framework settings")

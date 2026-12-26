@@ -1,6 +1,6 @@
 # KeyJaya for Mac
 
-KeyJaya in the macOS menu bar. It uses the same conversion engine (`../src`) and
+KeyJaya in the macOS menu bar. It uses the same conversion engine (`../shared/engine`) and
 dictionaries (`../data`) as the Windows app, so conversions, abbreviations, verses and
 italics follow the same rules on both systems.
 

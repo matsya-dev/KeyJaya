@@ -1,5 +1,5 @@
 // Noninteractive regressions: stale selection/focus/typing models and exact surrounding-text preservation.
-// Run: .\test.ps1 -Suite SelectionTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite SelectionTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Collections.Generic;
 

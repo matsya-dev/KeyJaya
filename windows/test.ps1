@@ -19,8 +19,8 @@ param(
     [switch]$KeepArtifacts
 )
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
-. (Join-Path $root 'build-common.ps1')
+$root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $root 'windows/build-common.ps1')
 . (Join-Path $root 'tools/workspace.ps1')
 $registry = Get-Content -LiteralPath (Join-Path $root 'tests/suites.json') -Raw | ConvertFrom-Json
 $available = [string[]]$registry
@@ -113,10 +113,10 @@ try {
                 $compilerArguments += Join-Path $root 'tests/contracts/ControlItalicTests.cs'
             }
             if ($name -eq 'StandaloneTests') {
-                $compilerArguments += @('src/DistributionFiles.cs', 'src/InstallTransaction.cs', 'tests/contracts/DistributionTests.cs') |
+                $compilerArguments += @('windows/src/DistributionFiles.cs', 'windows/src/InstallTransaction.cs', 'tests/contracts/DistributionTests.cs') |
                     ForEach-Object { Join-Path $root $_ }
             }
-            Set-KjInputs $work (@($work.Inputs) + @($compilerArguments | Where-Object { $_ -like '*.cs' }) + @((Join-Path $root 'test.ps1'),(Join-Path $root 'build-common.ps1'),(Join-Path $root 'data/manifest.json')))
+            Set-KjInputs $work (@($work.Inputs) + @($compilerArguments | Where-Object { $_ -like '*.cs' }) + @((Join-Path $root 'windows/test.ps1'),(Join-Path $root 'windows/build-common.ps1'),(Join-Path $root 'data/manifest.json')))
             $compiled = Invoke-KjLogged $work $compiler $compilerArguments ($name + '-compiler.txt')
             if ($compiled.ExitCode -ne 0) { throw ($name + ' compilation failed: ' + $compiled.Output) }
             $extra = @()

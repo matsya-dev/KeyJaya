@@ -1,5 +1,5 @@
 // Noninteractive regressions: Hindi output routing, common Roman aliases, and written/pronounced forms.
-// Run: .\test.ps1 -Suite HindiTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite HindiTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;

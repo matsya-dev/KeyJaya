@@ -1,5 +1,5 @@
 // Noninteractive regressions: single-number cardinal/ordinal conversion and passage-number protection.
-// Run: .\test.ps1 -Suite NumberCtrlTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite NumberCtrlTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Linq;
 

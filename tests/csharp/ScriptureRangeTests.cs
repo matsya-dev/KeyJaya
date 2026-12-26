@@ -1,5 +1,5 @@
 // Noninteractive regressions: record integrity, corpus ranges, paired translations, italics, and exact limits.
-// Run: .\test.ps1 -Suite ScriptureRangeTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ScriptureRangeTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;

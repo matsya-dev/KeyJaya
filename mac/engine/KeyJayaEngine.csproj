@@ -2,7 +2,7 @@
   <!--
     Compiles KeyJaya's original Windows conversion engine (unchanged C# files from
     github.com/matsya-dev/KeyJaya) as a small command-line program for macOS.
-    KeyJayaSrc points at the repository's src/ folder (mac/ sits beside it).
+    KeyJayaSrc points at the repository's shared/engine/ folder.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -15,7 +15,7 @@
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <InvariantGlobalization>false</InvariantGlobalization>
     <NoWarn>$(NoWarn);CS0168;CS0219;CS0414;CS0649;CS0169;CS8981;CA1416</NoWarn>
-    <KeyJayaSrc Condition="'$(KeyJayaSrc)' == ''">$(MSBuildThisFileDirectory)../../src</KeyJayaSrc>
+    <KeyJayaSrc Condition="'$(KeyJayaSrc)' == ''">$(MSBuildThisFileDirectory)../../shared/engine</KeyJayaSrc>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(KeyJayaSrc)/Core.cs" />

@@ -1,5 +1,5 @@
 // Noninteractive regressions: selection patches, formatting preservation, and protected/preferred words.
-// Run: .\test.ps1 -Suite SelectionRefinementTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite SelectionRefinementTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;

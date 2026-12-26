@@ -1,5 +1,5 @@
 // Noninteractive regressions: startup preference persistence and ownership of legacy startup commands.
-// Run: .\test.ps1 -Suite StartupSettingsTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite StartupSettingsTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 

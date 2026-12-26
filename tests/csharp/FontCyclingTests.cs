@@ -1,5 +1,5 @@
 // Noninteractive regressions: font-aware word cycling, choices, preferences, and original spelling restoration.
-// Run: .\test.ps1 -Suite FontCyclingTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite FontCyclingTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Linq;

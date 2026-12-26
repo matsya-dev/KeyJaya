@@ -1,5 +1,5 @@
 // Noninteractive regressions: word, component, and punctuation range calculations.
-// Run: .\test.ps1 -Suite WordRangeTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite WordRangeTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

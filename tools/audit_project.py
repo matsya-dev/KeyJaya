@@ -46,7 +46,7 @@ def run_audit(root: Path, development: bool = False) -> int:
         version
         == re.search(
             r'Current\s*=\s*"([^"]+)"',
-            (root / "src/Core.cs").read_text(encoding="utf-8-sig"),
+            (root / "shared/engine/Core.cs").read_text(encoding="utf-8-sig"),
         ).group(1),
         "Version matches source",
     )
@@ -54,7 +54,7 @@ def run_audit(root: Path, development: bool = False) -> int:
         (root / "docs/SOURCE_BASELINE.json").read_text(encoding="utf-8-sig")
     )
     check(baseline["version"] == version, "Accepted source baseline version")
-    assembly = (root / "src/AssemblyInfo.cs").read_text(encoding="utf-8-sig")
+    assembly = (root / "windows/src/AssemblyInfo.cs").read_text(encoding="utf-8-sig")
     for attribute in ("AssemblyVersion", "AssemblyFileVersion"):
         check(
             f'{attribute}("{version}.0")' in assembly, "Assembly version: " + attribute
@@ -62,13 +62,14 @@ def run_audit(root: Path, development: bool = False) -> int:
     for name in ("app.manifest", "runtime.manifest"):
         check(
             f'assemblyIdentity version="{version}.0"'
-            in (root / "src" / name).read_text(encoding="utf-8-sig"),
+            in (root / "windows/src" / name).read_text(encoding="utf-8-sig"),
             "Manifest version: " + name,
         )
     expected_sources = baseline["production_source_normalized_sha256"]
     actual_sources = {
         path.relative_to(root).as_posix()
-        for path in (root / "src").rglob("*.cs")
+        for source_root in ("windows/src", "shared/engine")
+        for path in (root / source_root).rglob("*.cs")
         if path.is_file()
     }
     added_sources = actual_sources - set(expected_sources)
@@ -146,7 +147,8 @@ def run_audit(root: Path, development: bool = False) -> int:
     }
     check(settings == required_settings, "Current default settings only")
     allowed = {
-        "src",
+        "windows",
+        "shared",
         "assets",
         "data",
         "defaults",
@@ -217,7 +219,7 @@ def run_audit(root: Path, development: bool = False) -> int:
             )
         # License files intentionally retain third-party contact attribution. User
         # configuration, scripts and original sources must not contain personal mail.
-        if relative.parts[0] in ["defaults", "assets", "src"]:
+        if relative.parts[0] in ["defaults", "assets", "windows", "shared"]:
             check(
                 not re.search(rb"[\w.+-]+@(?:gmail|outlook|yahoo)\.com", raw, re.I),
                 "No personal email: " + str(relative),

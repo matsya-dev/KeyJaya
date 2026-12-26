@@ -9,7 +9,7 @@ Review the resulting image before committing it.
 param()
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-. (Join-Path $root 'build-common.ps1')
+. (Join-Path $root 'windows/build-common.ps1')
 
 $assembly = Join-Path $root 'out/app/engine/keyjaya-app.exe'
 if (!(Test-Path -LiteralPath $assembly)) {
@@ -24,7 +24,7 @@ $compilerArguments = @(
     '/nologo', '/optimize+', '/platform:x64', '/codepage:65001'
     '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll'
     ('/r:' + $assembly)
-    ('/win32manifest:' + (Join-Path $root 'src/runtime.manifest'))
+    ('/win32manifest:' + (Join-Path $root 'windows/src/runtime.manifest'))
     ('/out:' + $runner)
     (Join-Path $root 'tools/RenderTrayMenu.cs')
 )

@@ -1,5 +1,5 @@
 // Noninteractive regressions: compound/slash caret positions, punctuation, and target boundaries.
-// Run: .\test.ps1 -Suite CompoundCaretTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite CompoundCaretTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Linq;
 

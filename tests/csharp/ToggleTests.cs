@@ -1,5 +1,5 @@
 // Noninteractive regressions: independent feature toggles, persistence, references, and tray states.
-// Run: .\test.ps1 -Suite ToggleTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ToggleTests. Fixtures live under out/; no resident hooks are started.
 using System.Web.Script.Serialization;
 using System.Text.RegularExpressions;
 using System;

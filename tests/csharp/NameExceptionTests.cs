@@ -1,5 +1,5 @@
 // Noninteractive regressions: protected names, capitalization, and approved spelling exceptions.
-// Run: .\test.ps1 -Suite NameExceptionTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite NameExceptionTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Linq;
 

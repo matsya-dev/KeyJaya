@@ -1,5 +1,5 @@
 // Noninteractive regressions: typing queues, focus changes, stale operations, and replay ordering.
-// Run: .\test.ps1 -Suite CorrectionRaceTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite CorrectionRaceTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Text;
 

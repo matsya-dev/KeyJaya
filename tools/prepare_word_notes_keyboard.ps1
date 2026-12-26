@@ -9,7 +9,7 @@ explicit --keyboard-desktop arguments and a verified original resident PID.
 param([switch]$UseQueueGate, [string[]]$Role = @())
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $projectRoot 'build-common.ps1')
+. (Join-Path $projectRoot 'windows/build-common.ps1')
 . (Join-Path $projectRoot 'tools/workspace.ps1')
 foreach ($item in $Role) {
     if ($item -notin @('unicode','balaram','plain','itrans','devanagari','bengali','letter','unicode-tracked')) { throw ('Unknown keyboard test role: ' + $item) }

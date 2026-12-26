@@ -1,5 +1,5 @@
 // Noninteractive regressions: all eight bindings, conflict validation, and tap/chord dispatch.
-// Run: .\test.ps1 -Suite ShortcutSettingsTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ShortcutSettingsTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.IO;
 using System.Collections.Generic;

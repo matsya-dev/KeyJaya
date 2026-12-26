@@ -13,7 +13,7 @@ param([switch]$AllowInspection, [switch]$AllowConversion,
     [ValidateRange(0, 60)][int]$WaitSeconds = 0)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-. (Join-Path $projectRoot 'build-common.ps1')
+. (Join-Path $projectRoot 'windows/build-common.ps1')
 $output = Join-Path $projectRoot 'out/acrobat-search'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $library = Join-Path $output 'KeyJaya.dll'

@@ -1,5 +1,5 @@
 // Noninteractive regressions: deterministic event replay and state-transition models.
-// Run: .\test.ps1 -Suite ReplayTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite ReplayTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

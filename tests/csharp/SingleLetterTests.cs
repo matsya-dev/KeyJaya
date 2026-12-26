@@ -1,5 +1,5 @@
 // Noninteractive regressions: single-letter cycles, caret ownership, and original-letter undo.
-// Run: .\test.ps1 -Suite SingleLetterTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite SingleLetterTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

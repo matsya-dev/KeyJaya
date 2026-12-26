@@ -1,5 +1,5 @@
 // Noninteractive regressions: completed ellipses, nonbreaking spaces, and word boundaries.
-// Run: .\test.ps1 -Suite EllipsisTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite EllipsisTests. Fixtures live under out/; no resident hooks are started.
 using System;
 
 namespace KeyJaya

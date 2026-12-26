@@ -1,5 +1,5 @@
 // Noninteractive regressions: Unicode fallback repair within a Balarama word.
-// Run: .\test.ps1 -Suite MixedWordFontTests. Fixtures live under out/; no resident hooks are started.
+// Run: .\windows\test.ps1 -Suite MixedWordFontTests. Fixtures live under out/; no resident hooks are started.
 using System;
 using System.Linq;
 

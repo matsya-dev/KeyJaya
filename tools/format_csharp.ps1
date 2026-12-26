@@ -36,7 +36,7 @@ $normalize = $normalize.MakeGenericMethod([Microsoft.CodeAnalysis.CSharp.Syntax.
 if ($Path.Count) {
     $files = $Path | ForEach-Object { Get-Item -LiteralPath $_ }
 } else {
-    $files = Get-ChildItem -LiteralPath (Join-Path $projectRoot 'src'),
+    $files = Get-ChildItem -LiteralPath (Join-Path $projectRoot 'windows/src'), (Join-Path $projectRoot 'shared/engine'),
         (Join-Path $projectRoot 'tests'), (Join-Path $projectRoot 'tools') -Filter '*.cs' -Recurse -File
 }
 

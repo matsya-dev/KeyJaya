@@ -19,8 +19,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
-. (Join-Path $root 'build-common.ps1')
+$root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $root 'windows/build-common.ps1')
 . (Join-Path $root 'tools/workspace.ps1')
 . (Join-Path $root 'tools/build-output.ps1')
 if (!(Test-Path -LiteralPath $compiler)) {
@@ -34,7 +34,7 @@ $work = $null
 $success = $false
 try {
 $work = New-KjWork $root 'build' -KeepArtifacts:$KeepArtifacts
-Set-KjInputs $work (@($runtime) + @($setupSources) + @((Join-Path $root 'build.ps1'),(Join-Path $root 'build-common.ps1'),(Join-Path $root 'setup-build.ps1'),(Join-Path $root 'package.py'),(Join-Path $root 'data/manifest.json')))
+Set-KjInputs $work (@($runtime) + @($setupSources) + @((Join-Path $root 'windows/build.ps1'),(Join-Path $root 'windows/build-common.ps1'),(Join-Path $root 'windows/setup-build.ps1'),(Join-Path $root 'windows/package.py'),(Join-Path $root 'data/manifest.json')))
 $app = Join-Path $work.Path 'app'
 $exclusions = @(Get-Content -LiteralPath (Join-Path $root 'assets/distribution-exclusions.txt') -Encoding UTF8 |
     ForEach-Object { $_.Trim() } | Where-Object { $_ -and !$_.StartsWith('#') })
@@ -82,23 +82,23 @@ $common = @('/nologo', '/optimize+', '/platform:x64', '/codepage:65001', '/r:Sys
 $appArguments = $common + $references + @(
     '/target:winexe'
     '/main:KeyJaya.Program'
-    ('/win32manifest:' + (Join-Path $root 'src/runtime.manifest'))
+    ('/win32manifest:' + (Join-Path $root 'windows/src/runtime.manifest'))
     ('/win32icon:' + (Join-Path $root 'assets/keyjaya.ico'))
     ('/out:' + (Join-Path $app 'engine/keyjaya-app.exe'))
 ) + $runtime
 $compile = Invoke-KjLogged $work $compiler $appArguments 'app-compiler.txt'
 if ($compile.ExitCode -ne 0) { throw 'Application compilation failed' }
-Copy-Item -LiteralPath (Join-Path $root 'src/keyjaya-app.exe.config') -Destination (Join-Path $app 'engine/keyjaya-app.exe.config') -Force
+Copy-Item -LiteralPath (Join-Path $root 'windows/src/keyjaya-app.exe.config') -Destination (Join-Path $app 'engine/keyjaya-app.exe.config') -Force
 
 $uninstallArguments = $common + @(
     '/r:System.Windows.Forms.dll'
     '/target:winexe'
-    ('/win32manifest:' + (Join-Path $root 'src/app.manifest'))
+    ('/win32manifest:' + (Join-Path $root 'windows/src/app.manifest'))
     ('/win32icon:' + (Join-Path $root 'assets/keyjaya.ico'))
     ('/out:' + (Join-Path $app 'KeyJaya-Uninstall.exe'))
-    (Join-Path $root 'src/AssemblyInfo.cs')
-    (Join-Path $root 'src/Uninstall.cs')
-    (Join-Path $root 'src/ApplicationShortcuts.cs')
+    (Join-Path $root 'windows/src/AssemblyInfo.cs')
+    (Join-Path $root 'windows/src/Uninstall.cs')
+    (Join-Path $root 'windows/src/ApplicationShortcuts.cs')
 )
 $compile = Invoke-KjLogged $work $compiler $uninstallArguments 'uninstall-compiler.txt'
 if ($compile.ExitCode -ne 0) { throw 'Uninstaller compilation failed' }
@@ -110,11 +110,11 @@ if ($AppOnly) {
 }
 
 $payload = Join-Path $work.Path 'payload.zip'
-$pack = Invoke-KjLogged $work $Python @((Join-Path $root 'package.py'),'--release',$app,'--output',$payload) 'package.txt'
+$pack = Invoke-KjLogged $work $Python @((Join-Path $root 'windows/package.py'),'--release',$app,'--output',$payload) 'package.txt'
 if ($pack.ExitCode -ne 0) { throw 'Payload packaging failed; Python 3.11 or newer is required.' }
 $version = ([IO.File]::ReadAllText((Join-Path $root 'VERSION'))).Trim()
 $installer = Join-Path $work.Path ('KeyJaya-Setup-v' + $version + '.exe')
-& (Join-Path $root 'setup-build.ps1') -ReleaseRoot $app -PayloadPath $payload -OutputPath $installer
+& (Join-Path $root 'windows/setup-build.ps1') -ReleaseRoot $app -PayloadPath $payload -OutputPath $installer
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
 Publish-KjBuild $work $app $payload $installer $version
 $success = $true
