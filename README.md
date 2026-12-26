@@ -10,29 +10,32 @@ Kṛṣṇa is in Ctrl.
 
 KeyJaya adds diacritics, expands abbreviations, and inserts scripture references as you type. It is available for Windows, macOS, and Arch Linux x86_64. The Windows and macOS apps also convert between ASCII, Unicode, Balarama (Legacy), ITRANS, Devanagari, and Bengali script.
 
-<!-- macOS: once a release includes KeyJaya-Setup.pkg, replace the macOS download cell with:
-     [Mac installer (.pkg)](https://github.com/matsya-dev/KeyJaya/releases/latest/download/KeyJaya-Setup.pkg) -->
+## Downloads
 
-| Platform | Download | Setup |
-| --- | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/matsya-dev/KeyJaya/releases/latest) | [Windows user guide](docs/USER_GUIDE.md) |
-| macOS 13 or later (Apple silicon or Intel) | KeyJaya-Setup.pkg: coming with the next release ([build from source](mac/README.md#build-from-source) until then) | [Mac guide](mac/README.md) |
-| Arch Linux x86_64 | [Linux 0.6.0 package and checksum](https://github.com/matsya-dev/KeyJaya/releases/tag/linux-v0.6.0) | [Linux quickstart](linux/packaging/QUICKSTART.md) |
+Each platform has its own release entry and installation package. Download the package and checksum for your operating system from its release page (all releases are listed [here](https://github.com/matsya-dev/KeyJaya/releases)). The releases may have different version numbers.
+
+| Platform | Release | Installer / package | Setup |
+| --- | --- | --- | --- |
+| Windows x64 | [Windows 1.9.11](https://github.com/matsya-dev/KeyJaya/releases/tag/v1.9.11) | [Download .exe](https://github.com/matsya-dev/KeyJaya/releases/download/v1.9.11/KeyJaya-Setup-v1.9.11.exe) | [Windows user guide](docs/USER_GUIDE.md) |
+| macOS 13+ (Apple silicon and Intel) | [macOS 1.9.11](https://github.com/matsya-dev/KeyJaya/releases/tag/mac-v1.9.11) | [Download .pkg](https://github.com/matsya-dev/KeyJaya/releases/download/mac-v1.9.11/KeyJaya-Setup.pkg) | [macOS user guide](mac/README.md) |
+| Arch Linux x86_64 | [Linux 0.6.0](https://github.com/matsya-dev/KeyJaya/releases/tag/linux-v0.6.0) | [Download .pkg.tar.zst](https://github.com/matsya-dev/KeyJaya/releases/download/linux-v0.6.0/fcitx5-keyjaya-0.6.0-1-x86_64.pkg.tar.zst) | [Linux quickstart](linux/packaging/QUICKSTART.md) |
+
+The macOS package is self-contained: no developer tools or separate .NET installation are required. The macOS release is published by GitHub Actions only after installer verification on both Intel and Apple silicon. If the first macOS download is not yet available, check the [macOS installer workflow](https://github.com/matsya-dev/KeyJaya/actions/workflows/macos.yml) for build status.
 
 ## What you can do
 
 - Add diacritics to a letter, word, or selection, and cycle through spelling variations.
-- Convert scripts between Roman, Devanagari, and Bengali.
+- Convert scripts between Roman, Devanagari, and Bengali (Windows and macOS).
 - Insert scripture verses and translations.
 - Expand text from short abbreviations to full diacriticized text.
-- Italicize Sanskrit and Bengali terms automatically, following BBT/BVT style.
+- Italicize eligible Sanskrit and Bengali terms automatically, following BBT/BVT style; supported editors vary by platform.
 - Add your own abbreviations and customize the keyboard shortcuts.
 - Auto-correct common English typing mistakes and auto-insert apostrophes to contractions.
 - Check Word shortcut conflicts from Customize shortcuts without changing Word's assignments (Windows).
 
 ## Get started on Windows
 
-1. Download the **KeyJaya Setup** `.exe` from the latest release and run it.
+1. Download the **KeyJaya Setup** `.exe` from the [Windows release](https://github.com/matsya-dev/KeyJaya/releases/tag/v1.9.11) and run it.
 2. Verify the white **की** icon is in the Windows system tray.
 3. Type `Krishna` in a text field and tap **Left Ctrl** to get `Kṛṣṇa`.
 4. Open **Cheat sheet** from the tray or read the [user guide](docs/USER_GUIDE.md) for all shortcuts, script conversion behaviors, triggers,
@@ -44,7 +47,7 @@ setup details.
 
 ## Get started on macOS
 
-1. Download **KeyJaya-Setup.pkg** from the latest release and open it.
+1. Download **KeyJaya-Setup.pkg** from the [macOS release](https://github.com/matsya-dev/KeyJaya/releases/tag/mac-v1.9.11) and open it.
    macOS may block it the first time; see [below](#macos-security-warning).
 2. Click through the installer. KeyJaya opens and shows a welcome window.
 3. Turn on **KeyJaya** under System Settings → Privacy & Security →
@@ -79,31 +82,31 @@ The Linux tray lets you manage short triggers, record shortcuts, and choose an e
 
 ## Shortcuts
 
-| Action | Windows | macOS |
-| --- | --- | --- |
-| Convert or cycle a word, abbreviation, verse, number, or selection | Left Ctrl tap | Left Control tap |
-| Diacritic on one letter | &#96; (Backtick) | &#96; (Backtick) |
-| Undo a conversion | Backspace right after | Delete right after |
-| Selection to Unicode / Balarama | `Ctrl+.` / `Ctrl+,` | `⌃.` / `⌃,` |
-| Selection to plain Roman, ITRANS, Devanagari, Bengali | `Ctrl+/`, `Ctrl+\`, `Ctrl+[`, `Ctrl+]` | `⌃/`, `⌃\`, `⌃[`, `⌃]` |
-| Change shortcuts | Tray → **Customize shortcuts…** (all eight) | की → **Customize Keys…** (all eight) |
+| Action | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Convert or cycle a word, short trigger, verse, number, or selection | Left Ctrl tap | Left Control tap | Left Ctrl tap |
+| Diacritic on one letter | &#96; (Backtick) | &#96; (Backtick) | &#96; (Backtick) |
+| Undo a conversion immediately | Backspace | Delete (Backspace) | Backspace |
+| Selection to Unicode / Balarama | `Ctrl+.` / `Ctrl+,` | `⌃.` / `⌃,` | Tray encoding options (font-aware in Word for the web) |
+| Selection to plain Roman, ITRANS, Devanagari, Bengali | `Ctrl+/`, `Ctrl+\`, `Ctrl+[`, `Ctrl+]` | `⌃/`, `⌃\`, `⌃[`, `⌃]` | No diacritics encoding for short triggers; script shortcuts not available |
+| Change typing shortcuts | Tray → **Customize shortcuts…** | की → **Customize Keys…** | Tray → **Conversion shortcuts** |
 
-## Windows and macOS compared
+## Platform comparison
 
-| Feature | Windows | macOS |
-| --- | --- | --- |
-| Letter, word and selection conversion, spelling cycle, undo | ✓ | ✓ |
-| Abbreviations, scripture verses and translations, numbers | ✓ | ✓ |
-| Unicode / Balarama (Legacy) output | ✓, or detected from the font | ✓, or detected from the font |
-| Plain Roman, ITRANS, Devanagari and Bengali shortcuts | ✓ | ✓ |
-| Automatic BBT/BVT italics | ✓ | ✓ (TextEdit, Notes, Pages, Word, Google Docs, Markdown editors) |
-| Autocorrect and automatic contractions | ✓ | ✓ (not in terminals and code editors) |
-| Add or edit abbreviations | built-in editor | opens the abbreviation file |
-| Customizable keys | all eight actions | all eight actions |
-| Word shortcut conflict check | ✓ | — |
-| Start at sign-in, pause | ✓ | ✓ |
-| Installer | `KeyJaya-Setup-v….exe` | `KeyJaya-Setup.pkg` (universal) |
-| Code signing | unsigned | ad-hoc signed by default (optional fixed certificate), not notarized |
+| Feature | Windows | macOS | Arch Linux |
+| --- | --- | --- | --- |
+| Letter, word and selection conversion, spelling cycles, undo | Yes | Yes | Supported GTK 4, Qt 6 and Word for the web surfaces |
+| Short triggers, scripture verses/translations, numbers | Yes | Yes | Yes |
+| Unicode / Balarama (Legacy) | Font-aware or manual | Font-aware or manual | Manual; font-aware in Word for the web |
+| ITRANS, Devanagari and Bengali conversion shortcuts | Yes | Yes | Not available |
+| Automatic BBT/BVT italics | Yes | Supported rich-text editors and Markdown | Word for the web (direct typing) |
+| Autocorrect and automatic contractions | Yes | Yes (not terminals/code editors) | Supported GTK, Qt and Chromium Word fields |
+| Personal abbreviations / short triggers | Built-in editor | Editable abbreviation file | Tray editor |
+| Customizable keys, pause, start at login | Yes | Yes | Yes |
+| Word shortcut conflict check | Yes | Not available | Not available |
+| Terminal composition | See Windows guide | Plain conversion | Foot draft mode |
+| Installation package | `.exe` | Universal `.pkg` | Arch `.pkg.tar.zst` |
+| Installation requirements | Windows x64, .NET Framework 4.8 | macOS 13+ | Arch Linux x86_64, Fcitx 5 |
 
 ## macOS security warning
 
@@ -130,6 +133,7 @@ unrecognized-app warning; compare its SHA-256 with the release's **SHA256SUMS.tx
 - **macOS:** see [If something's off](mac/README.md#if-somethings-off) in the Mac guide.
   The most common fix after an update: remove KeyJaya from the Accessibility list with
   **–**, then turn it on again from **की → Welcome & Setup…**.
+- **Linux:** see the [Linux guide](linux/README.md) and [quickstart](linux/packaging/QUICKSTART.md) for Fcitx 5, application integration, and troubleshooting.
 
 ## More information
 
@@ -144,6 +148,7 @@ unrecognized-app warning; compare its SHA-256 with the release's **SHA256SUMS.tx
 - **macOS:** `bash mac/package.sh` builds `mac/dist/KeyJaya-Setup.pkg`;
   `bash mac/build.sh` builds and installs a development copy. See
   [Build from source](mac/README.md#build-from-source).
+- **Linux:** see [Build and test from source](linux/README.md#build-and-test-from-source).
 
 Contributions are welcome through issues and pull requests.
 
