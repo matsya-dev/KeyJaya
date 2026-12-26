@@ -10,7 +10,7 @@ italics follow the same rules on both systems.
    [macOS release](https://github.com/matsya-dev/KeyJaya/releases/tag/mac-v1.9.11) (under **Assets**),
    or find the newest macOS release on the [Releases page](https://github.com/matsya-dev/KeyJaya/releases).
 2. Open it. If macOS says it can't verify the file, follow the
-   [macOS security warning](../README.md#macos-security-warning) steps once.
+   [macOS security warning](#macos-security-warning) steps once.
 3. Click **Continue** and **Install**, and enter your Mac password when asked.
    KeyJaya is put in **Applications** and opens by itself.
 4. The **Welcome to KeyJaya** window shows where the **की** menu bar icon is and takes you to
@@ -35,6 +35,22 @@ then choose **की → Welcome & Setup…** and turn it on again.
 **Uninstalling.** Quit KeyJaya from the की menu and drag **KeyJaya** from Applications to the
 Trash. Your settings stay in `~/Library/Application Support/KeyJaya` and
 `~/Library/Preferences/com.keyjaya.mac.plist`; delete those too to remove everything.
+
+## macOS security warning
+
+KeyJaya isn't notarized by Apple (that needs a paid developer account), so macOS asks
+you to confirm the download the first time:
+
+- **macOS 15 Sequoia and later:** open the `.pkg`, click **Done** on the "Not Opened"
+  message, then go to **System Settings → Privacy & Security**, scroll down to the
+  message about KeyJaya-Setup.pkg, click **Open Anyway**, and confirm with your password.
+- **macOS 13 Ventura and 14 Sonoma:** Control-click the `.pkg` in Finder, choose
+  **Open**, then click **Open** again.
+
+Only do this for the file you downloaded from this repository's Releases page. To check
+it, compare `shasum -a 256 ~/Downloads/KeyJaya-Setup.pkg` with the release's
+`KeyJaya-Setup.pkg.sha256`. Keep Gatekeeper turned on; KeyJaya never asks you to turn it off.
+The installed app opens normally after that.
 
 ## Using it
 
@@ -125,7 +141,7 @@ Not on the Mac yet: italics in InDesign and the Word shortcut-conflict check.
 ## If something's off
 
 - **"KeyJaya-Setup.pkg Not Opened" / "can't be opened":** see the
-  [macOS security warning](../README.md#macos-security-warning). Don't turn Gatekeeper off.
+  [macOS security warning](#macos-security-warning). Don't turn Gatekeeper off.
 - **Nothing happens when you tap Left Control:** open the की menu. If it says
   "⚠︎ Needs Accessibility permission…", click it and follow the window. If KeyJaya is already
   switched on in the list (common right after an update), switch it off and on again; if that
