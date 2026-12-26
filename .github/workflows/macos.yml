@@ -1,0 +1,180 @@
+name: macOS installer
+
+# Builds mac/dist/KeyJaya-Setup.pkg on GitHub-hosted Macs.
+# - Pull requests touching the Mac app or the shared engine/data: build + test, keep as an artifact.
+# - Run workflow (manual): the same, optionally attaching to an EXISTING release tag.
+# - Publishing a release (e.g. v1.9.12, the same release as the Windows installer):
+#   attaches KeyJaya-Setup.pkg and its .sha256 to that release. It never creates or
+#   edits a release and never touches other assets.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional: existing release tag to attach the installer to (e.g. v1.9.12). Leave empty to only build.'
+        required: false
+        default: ''
+  pull_request:
+    paths:
+      - 'mac/**'
+      - 'src/**'
+      - 'data/**'
+      - 'assets/**'
+      - 'defaults/**'
+      - 'VERSION'
+      - '.github/workflows/macos.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build KeyJaya-Setup.pkg
+    # Built on an Intel Mac: it compiles the universal app and both engines just the same, and
+    # GitHub's Apple silicon Macs are often queued for a long time (sometimes never start).
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      # Optional. With these repository secrets (see mac/scripts/make-signing-cert.sh) every
+      # release is signed with the same certificate, so users keep the Accessibility
+      # permission across updates. Without them (and in pull requests from forks) the app is
+      # ad-hoc signed as before.
+      HAS_SIGNING_CERT: ${{ secrets.MACOS_SIGNING_P12 != '' && secrets.MACOS_SIGNING_PASSWORD != '' }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+      - name: Read version
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          version="$(tr -d ' \r\n' < VERSION)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ -n "$TAG" ] && [ "${TAG#v}" != "$version" ]; then
+            echo "::error::Release tag $TAG does not match VERSION $version."
+            exit 1
+          fi
+      - name: Run engine tests
+        run: bash mac/test.sh
+      - name: Use the signing certificate (only if the repository has one)
+        if: env.HAS_SIGNING_CERT == 'true'
+        env:
+          P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/keyjaya-signing.keychain-db"
+          kc_password="$(uuidgen)"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$kc_password" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kc_password" "$kc"
+          security import "$RUNNER_TEMP/signing.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_password" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -p codesigning "$kc" | awk '/[0-9A-F]{40}/ { print $2; exit }')"
+          [ -n "$identity" ] || { echo "::error::MACOS_SIGNING_P12 contains no code-signing identity."; exit 1; }
+          echo "KEYJAYA_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "KEYJAYA_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+      - name: Build installer (both architectures, validated)
+        run: bash mac/package.sh
+      - name: Install on this runner and check the installed app
+        run: |
+          sudo installer -pkg mac/dist/KeyJaya-Setup.pkg -target /
+          bash mac/scripts/validate-app.sh /Applications/KeyJaya.app "${{ steps.version.outputs.version }}"
+          test ! -e /tmp/com.keyjaya.mac.was-running
+          pgrep -x KeyJaya && { echo "::error::Command-line install should not launch KeyJaya."; exit 1; } || true
+      - name: Upgrade over the installed copy keeps user settings
+        run: |
+          support="$HOME/Library/Application Support/KeyJaya/config"
+          mkdir -p "$support"
+          echo "# kept" > "$support/short-triggers.yml"
+          defaults write com.keyjaya.mac wordShortcut "key:96:0"
+          sudo installer -pkg mac/dist/KeyJaya-Setup.pkg -target /
+          grep -qx '# kept' "$support/short-triggers.yml"
+          test "$(defaults read com.keyjaya.mac wordShortcut)" = "key:96:0"
+          test "$(find /Applications -maxdepth 1 -name 'KeyJaya*.app' | wc -l | tr -d ' ')" = 1
+      - name: Remove the signing keychain
+        if: always() && env.KEYJAYA_KEYCHAIN != ''
+        run: security delete-keychain "$KEYJAYA_KEYCHAIN" || true
+      - name: Write summary
+        run: |
+          {
+            echo "## KeyJaya-Setup.pkg ${{ steps.version.outputs.version }}"
+            echo
+            echo '```'
+            cat mac/dist/KeyJaya-Setup.pkg.sha256
+            du -h mac/dist/KeyJaya-Setup.pkg
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: KeyJaya-Setup-macOS-${{ steps.version.outputs.version }}
+          path: |
+            mac/dist/KeyJaya-Setup.pkg
+            mac/dist/KeyJaya-Setup.pkg.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  apple-silicon:
+    name: Check on an Apple silicon Mac
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: KeyJaya-Setup-macOS-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Install and check (no .NET SDK on this step's PATH)
+        run: |
+          (cd dist && shasum -a 256 -c KeyJaya-Setup.pkg.sha256)
+          sudo installer -pkg dist/KeyJaya-Setup.pkg -target /
+          bash mac/scripts/validate-app.sh /Applications/KeyJaya.app "${{ needs.build.outputs.version }}"
+
+  attach:
+    name: Attach to release
+    # Only needs the build job, which has already installed and checked the app. The Apple
+    # silicon check runs alongside: GitHub's Apple silicon Macs are sometimes queued for a
+    # long time, and that must not hold a release back.
+    needs: build
+    if: github.event_name == 'release' || inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: KeyJaya-Setup-macOS-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Upload KeyJaya-Setup.pkg to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          gh release view "$TAG" >/dev/null || { echo "::error::No release named $TAG. Create it first; this workflow never creates releases."; exit 1; }
+          # --clobber only replaces these two Mac files if a previous run uploaded them.
+          gh release upload "$TAG" dist/KeyJaya-Setup.pkg dist/KeyJaya-Setup.pkg.sha256 --clobber

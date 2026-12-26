@@ -1,0 +1,16 @@
+#!/bin/bash
+# Quit a running KeyJaya (and its engine) so the app can be replaced cleanly.
+# Settings in ~/Library are not touched.
+marker=/tmp/com.keyjaya.mac.was-running
+rm -f "$marker"
+if /usr/bin/pgrep -x KeyJaya >/dev/null 2>&1; then
+  touch "$marker"
+  /usr/bin/pkill -TERM -x KeyJaya 2>/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    /usr/bin/pgrep -x KeyJaya >/dev/null 2>&1 || break
+    sleep 0.5
+  done
+  /usr/bin/pkill -KILL -x KeyJaya 2>/dev/null
+fi
+/usr/bin/pkill -TERM -x keyjaya-engine 2>/dev/null
+exit 0

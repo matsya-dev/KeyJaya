@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Engine tests for KeyJaya for Mac. Runs KeyJaya's own Windows italics/style suites
+    (ControlItalicTests, BookStyleTests, NameExceptionTests, unchanged from upstream tests/)
+    plus MacEngineTests for the Mac app's word/passage requests.
+    Run with ../test.sh (builds this project, then runs it against the repository root).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <StartupObject>KeyJaya.MacEngineTests</StartupObject>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <NoWarn>$(NoWarn);CS0168;CS0219;CS0414;CS0649;CS0169;CS8981;CA1416;CS7022</NoWarn>
+    <KeyJayaSrc Condition="'$(KeyJayaSrc)' == ''">$(MSBuildThisFileDirectory)../../src</KeyJayaSrc>
+    <KeyJayaTests Condition="'$(KeyJayaTests)' == ''">$(KeyJayaSrc)/../tests</KeyJayaTests>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(KeyJayaSrc)/Core.cs;$(KeyJayaSrc)/IndexedStore.cs;$(KeyJayaSrc)/Configuration.cs;$(KeyJayaSrc)/ControlItalics.cs;$(KeyJayaSrc)/CopiedConversion.cs;$(KeyJayaSrc)/Hindi.cs;$(KeyJayaSrc)/IndicScripts.cs;$(KeyJayaSrc)/Itrans.cs;$(KeyJayaSrc)/Number.cs;$(KeyJayaSrc)/Vocabulary.cs;$(KeyJayaSrc)/SingleLetters.cs;$(KeyJayaSrc)/SelectionFormatting.cs" />
+    <Compile Include="../engine/EngineServer.cs;../engine/Compat.cs;../engine/VerseSpans.cs" />
+    <Compile Include="$(KeyJayaTests)/contracts/ControlItalicTests.cs;$(KeyJayaTests)/csharp/BookStyleTests.cs;$(KeyJayaTests)/csharp/NameExceptionTests.cs" />
+  </ItemGroup>
+</Project>

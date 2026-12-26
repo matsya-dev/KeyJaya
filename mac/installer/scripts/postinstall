@@ -1,0 +1,18 @@
+#!/bin/bash
+# Open KeyJaya for the signed-in user after an installation from the Installer window.
+# Command-line installs (installer -pkg …) leave it closed unless it was running before.
+marker=/tmp/com.keyjaya.mac.was-running
+was_running=0
+[ -f "$marker" ] && was_running=1
+rm -f "$marker"
+
+app="$2/KeyJaya.app"
+[ -d "$app" ] || app=/Applications/KeyJaya.app
+user="$(/usr/bin/stat -f %Su /dev/console 2>/dev/null)"
+if [ -n "$user" ] && [ "$user" != root ] && [ "$user" != loginwindow ]; then
+  if [ "$was_running" = 1 ] || [ -z "${COMMAND_LINE_INSTALL:-}" ]; then
+    uid="$(/usr/bin/id -u "$user")"
+    /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$user" /usr/bin/open "$app" 2>/dev/null || true
+  fi
+fi
+exit 0
