@@ -1,0 +1,109 @@
+<script>
+// Additional fixture states for the private Word keyboard runner. Only this
+// local page creates and changes the example text. Production content scripts
+// remain uninstrumented and receive the same seat events as Word.
+(() => {
+    const makeRun = (family, text, klass = "NormalTextRun") => {
+        const run = document.createElement("span"), inner = document.createElement("span");
+        run.className = "TextRun";
+        run.style.fontFamily = family;
+        inner.className = klass;
+        inner.textContent = text;
+        run.append(inner);
+        return run;
+    };
+    const last = run => run.firstChild.firstChild;
+    const tests = [
+        {runs:[['WordVisi_MSFontService, ScaGoudy_EmbeddedFont, sans-serif', 'K']]},
+        {runs:[['"ScaGoudy Unicode", sans-serif', 'K']]},
+        {runs:[['ScaGoudy, sans-serif','K'], ['Aptos','!']]},
+        {runs:[['Aptos, ScaGoudy_EmbeddedFont, sans-serif','K']]},
+        {runs:[['sans-serif','K']]},
+        {runs:[['','K']], paragraphFont:'ScaGoudy'},
+        {runs:[['Inbenb','s']]},
+        {runs:[['ScaGoudy','S'], ['Aptos','P']], anchor:'second'},
+        {runs:[['ScaGoudy','K'], ['Aptos','!']], anchor:'betweenRuns'},
+        {runs:[['ScaGoudy','K']], anchor:'betweenParagraphs'},
+        {runs:[['ScaGoudy','K','CommentAnnotation']]},
+        {runs:[['ScaGoudy','K']], anchor:'selectBackwards'},
+        {runs:[['ScaGoudy','K']], changeFontOnKeyDown:true},
+        {runs:[['ScaGoudy','(SP)!']], anchor:'insideTrigger'},
+        {runs:[['Aptos','(SP)!']], anchor:'insideTrigger'},
+        {runs:[['ScaGoudy','(SP)!']], anchor:'insideTrigger', reset:'sync'},
+        {runs:[['Aptos','(SP)!']], anchor:'insideTrigger', reset:'frame'},
+        {runs:[['Aptos','(SP)!']], anchor:'insideTrigger', reset:'range'},
+        {runs:[['ScaGoudy','(SP)!']], anchor:'insideTrigger', repaint:'run'},
+        {runs:[['Aptos','(SP)!']], anchor:'insideTrigger', repaint:'paragraph'},
+        {runs:[['ScaGoudy','(SP)!']], anchor:'insideTrigger', repaint:'changed-context'}
+    ];
+    let i = -1;
+    editor.addEventListener("input",()=>{
+        const t=tests[i];
+        if (!t?.reset) return;
+        const saved=t.reset;t.reset=null;
+        const move=()=>{
+            const node=editor.querySelector(".NormalTextRun").firstChild;
+            const s=getSelection();
+            if (saved==="range") s.setBaseAndExtent(node,1,node,4);
+            else s.collapse(node,1);
+            report();
+            // Acknowledge only after two more frames than the converter's
+            // repair window. A transient successful position cannot pass.
+            requestAnimationFrame(()=>requestAnimationFrame(()=>{step+=10;report();}));
+        };
+        if (saved==="sync") move(); else requestAnimationFrame(move);
+    });
+
+    window.addEventListener("keydown", e => {
+        // F2 and F3 return to a regular fixture paragraph, ending the last
+        // case's simulated Word repaint behavior without another navigation.
+        if (e.code === "F2" || e.code === "F3") { i=-1;return; }
+        if (e.code !== "F4") {
+            const redraw=tests[i]?.repaint;
+            if (redraw && e.code === "ControlLeft") {
+                const old=editor.querySelector(redraw === "paragraph" ? "p" : ".TextRun");
+                const fresh=old.cloneNode(true);
+                old.replaceWith(fresh);
+                const node=editor.querySelector(".NormalTextRun").firstChild;
+                if (redraw === "changed-context") node.replaceData(0,1,"[");
+                getSelection().collapse(node,2);
+                localStorage.model=JSON.stringify({font:displayedFont,text:current()});report();
+            }
+            if (tests[i]?.changeFontOnKeyDown && e.code === "ControlLeft") {
+                editor.querySelector(".TextRun").style.fontFamily = "Aptos";
+            }
+            return;
+        }
+        e.preventDefault();
+        const t = tests[++i];
+        if (!t) throw Error("No more Word font cases");
+        const runs = t.runs.map(args => makeRun(...args)), p = document.createElement("p");
+        p.className = "Paragraph";
+        if (t.paragraphFont) p.style.fontFamily = t.paragraphFont;
+        p.append(...runs);
+        editor.replaceChildren(p);
+        editor.focus();
+        const s = document.getSelection(), node = last(runs[0]);
+        switch (t.anchor) {
+        case "second": s.collapse(last(runs[1]),1); break;
+        case "betweenRuns": s.collapse(p,1); break;
+        case "betweenParagraphs": {
+            const q = p.cloneNode(false);
+            q.append(makeRun("Aptos","!")); editor.append(q);
+            s.collapse(editor,1); break;
+        }
+        case "selectBackwards": s.setBaseAndExtent(node,1,node,0); break;
+        case "insideTrigger": s.collapse(node,2); break;   // (S|P)!
+        default: s.collapse(node,node.length);
+        }
+        displayedFont = t.runs[0][0]; step++;
+        localStorage.model = JSON.stringify({font:displayedFont, text:current()});
+        report();
+    });
+    // Acknowledgment after a physical modifier release. Without this signal a
+    // no-op test could read the old state before the event reached Chromium.
+    window.addEventListener("keyup", e => {
+        if (i >= 0 && e.code === "ControlLeft") { step++; report(); }
+    });
+})();
+</script>

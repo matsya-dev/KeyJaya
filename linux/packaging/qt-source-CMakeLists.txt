@@ -1,0 +1,10 @@
+# Standalone build of the optional Qt input module shipped in the Arch package:
+# cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+# cmake --build build
+cmake_minimum_required(VERSION 3.20)
+project(KeyJayaQtEditor LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(KEYJAYA_QT_EDITOR ON)
+set(KEYJAYA_EXPERIMENTAL OFF)
+add_subdirectory(qt)

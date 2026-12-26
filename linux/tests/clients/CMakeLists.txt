@@ -1,0 +1,11 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+
+add_executable(keyjaya-gtk-probe gtk_probe.cpp)
+target_link_libraries(keyjaya-gtk-probe PRIVATE PkgConfig::GTK4)
+add_executable(keyjaya-qt-probe qt_probe.cpp)
+target_link_libraries(keyjaya-qt-probe PRIVATE Qt6::Widgets)
+foreach(probe IN ITEMS keyjaya-gtk-probe keyjaya-qt-probe)
+  target_compile_features(${probe} PRIVATE cxx_std_17)
+endforeach()

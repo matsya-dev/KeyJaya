@@ -1,0 +1,7 @@
+{
+  "name": "org.keyjaya.word_focus",
+  "description": "Let the active Word editor handle KeyJaya shortcuts",
+  "path": "/usr/lib/keyjaya/keyjaya-word-focus-host",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://bbhieakoiaichiopembhhleabgmladdp/"]
+}

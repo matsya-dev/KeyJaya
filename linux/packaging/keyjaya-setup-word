@@ -1,0 +1,105 @@
+#!/usr/bin/python3
+"""Set up or remove the current user's loopback Word add-in service and certificate."""
+import argparse
+import os
+from pathlib import Path
+import ssl
+import subprocess as sp
+import tempfile
+
+NAME = "KeyJaya Word (localhost 43128)"
+UNIT = "keyjaya-word-server.service"
+
+
+def run(*args, **kwargs):
+    return sp.run(args, check=True, stdin=sp.DEVNULL, **kwargs)
+
+
+def list_cert(db, name):
+    proc = sp.run(["certutil", "-d", "sql:" + str(db), "-L", "-n", name, "-a"],
+                  stdin=sp.DEVNULL, capture_output=True, text=True)
+    if proc.returncode:
+        return None
+    return ssl.PEM_cert_to_DER_cert(proc.stdout)
+
+
+def set_up(state, db):
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if state.is_symlink() or state.stat().st_uid != os.getuid() or state.stat().st_mode & 0o077:
+        raise ValueError(f"TLS directory must be private to your user (mode 0700): {state}")
+    db.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not (db / "cert9.db").exists():
+        run("certutil", "-N", "-d", "sql:" + str(db), "--empty-password")
+    cert, key = state / "localhost.pem", state / "localhost.key"
+    if cert.is_symlink() or key.is_symlink() or cert.exists() != key.exists():
+        raise ValueError("Existing TLS files are incomplete or symlinked. Inspect them before retrying.")
+    existing = list_cert(db, NAME)
+    if existing and (not cert.exists() or existing != ssl.PEM_cert_to_DER_cert(cert.read_text())):
+        raise ValueError("A different certificate already uses the KeyJaya nickname. No change made.")
+    # Refresh the leaf on setup if it expires within the next month.
+    fresh = (cert.exists() and sp.run(["openssl", "x509", "-in", str(cert), "-noout",
+                                       "-checkend", str(30 * 86400)], capture_output=True).returncode == 0)
+    if not fresh:
+        with tempfile.TemporaryDirectory(dir=state) as temp:
+            tmp = Path(temp)
+            run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                "-nodes", "-sha256", "-days", "365", "-subj", "/CN=localhost",
+                "-addext", "subjectAltName=DNS:localhost", "-addext", "basicConstraints=critical,CA:FALSE",
+                "-addext", "keyUsage=critical,digitalSignature", "-addext", "extendedKeyUsage=serverAuth",
+                "-keyout", str(tmp / key.name), "-out", str(tmp / cert.name), stdout=sp.DEVNULL)
+            if existing:
+                run("certutil", "-D", "-d", "sql:" + str(db), "-n", NAME)
+            (tmp / key.name).replace(key)
+            (tmp / cert.name).replace(cert)
+    key.chmod(0o600)
+    # 'P,,' trusts this exact TLS peer in the Chromium user's NSS DB. No
+    # authorities or system-wide trust settings are installed.
+    run("certutil", "-A", "-d", "sql:" + str(db), "-n", NAME, "-t", "P,,", "-i", str(cert))
+    if list_cert(db, NAME) != ssl.PEM_cert_to_DER_cert(cert.read_text()):
+        raise ValueError("Could not verify the registered localhost certificate")
+
+
+def remove(state, db):
+    cert, key = state / "localhost.pem", state / "localhost.key"
+    if cert.is_symlink() or key.is_symlink() or state.is_symlink():
+        raise ValueError("Refusing to remove symlinked TLS files")
+    existing = list_cert(db, NAME) if (db / "cert9.db").is_file() else None
+    if existing:
+        if not cert.exists() or existing != ssl.PEM_cert_to_DER_cert(cert.read_text()):
+            raise ValueError("Refusing to remove a certificate with a different fingerprint")
+        run("certutil", "-D", "-d", "sql:" + str(db), "-n", NAME)
+    for f in (cert, key):
+        f.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--remove", action="store_true", help="stop the service and remove its trust and keypair")
+    parser.add_argument("--certificate-only", action="store_true", help="leave the systemd user service unchanged")
+    opts = parser.parse_args()
+    if os.geteuid() == 0:
+        parser.error("Run as your desktop user without sudo")
+    os.umask(0o077)
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    state = data / "keyjaya/word-tls"
+    legacy_db = Path.home() / ".pki/nssdb"
+    db = legacy_db if (legacy_db / "cert9.db").exists() else data / "pki/nssdb"
+    try:
+        if opts.remove:
+            if not opts.certificate_only:
+                run("systemctl", "--user", "disable", "--now", UNIT)
+            remove(state, db)
+            print("Removed the KeyJaya localhost certificate.")
+        else:
+            set_up(state, db)
+            if not opts.certificate_only:
+                run("systemctl", "--user", "daemon-reload")
+                run("systemctl", "--user", "enable", UNIT)
+                run("systemctl", "--user", "restart", UNIT)
+                print("KeyJaya Word is available at https://localhost:43128/taskpane.html")
+    except (ValueError, OSError, sp.CalledProcessError) as e:
+        parser.exit(1, f"{e}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,111 @@
+#!/usr/bin/python3
+"""Enable or remove KeyJaya for the regular Text Editor in this user account."""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import shlex
+import sys
+import tempfile
+
+STOCK = Path("/usr/share/applications/plain.desktop")
+# Also works after the KeyJaya package is removed. Omarchy uses the executable's
+# basename to preserve Plain's foreground/wait and '--' filename behavior.
+WRAPPER = """#!/bin/sh
+if [ -x {launcher} ]; then
+    exec {launcher} "$@"
+fi
+exec /usr/bin/plain "$@"
+"""
+
+
+def write(path, data, mode=0o644):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        try:
+            f.write(data)
+            os.fchmod(f.fileno(), mode)
+        except BaseException:
+            os.unlink(f.name)
+            raise
+    os.replace(f.name, path)
+
+
+def setup(enable, *, launcher=Path("/usr/bin/keyjaya-plain"), stock=STOCK):
+    wrapper_text = WRAPPER.format(launcher=shlex.quote(str(launcher)))
+    if os.geteuid() == 0:
+        sys.exit("Run this command as the desktop user.")
+    home = Path.home()
+    data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+    if not data.is_absolute():
+        sys.exit("XDG_DATA_HOME must be an absolute path.")
+    ours = data / "keyjaya/editor"
+    wrapper, generated = ours / "plain", ours / "plain.desktop"
+    entry = data / "applications/plain.desktop"
+    # Omarchy reads this exact HOME-relative path, independent of XDG_STATE_HOME.
+    default = home / ".local/state/omarchy/defaults/editor"
+    original = ours / "previous-editor"
+    selected = os.fsencode(wrapper) + b"\n"
+    owns_link = entry.is_symlink() and entry.readlink() == generated
+
+    if enable:
+        if not stock.is_file() or not launcher.is_file():
+            sys.exit("Install Plain and the fcitx5-keyjaya package first.")
+        if os.path.lexists(entry) and not owns_link:
+            sys.exit(f"Keeping existing custom desktop entry: {entry}")
+        # Exec escaping per the Desktop Entry spec, including both string and
+        # argument escaping. Keep the stock name, MIME types and app identity.
+        name = str(wrapper)
+        if any(ord(c) < 32 for c in name):
+            sys.exit("Unsupported control character in the desktop data path.")
+        quoted = '"' + re.sub(r'(["`$\\])', r'\\\1', name).replace('\\', '\\\\').replace('%', '%%') + '"'
+        text, count = re.subn(r"^Exec=(?:/usr/bin/)?plain(?=[ \t]|$)", lambda _: "Exec=" + quoted,
+                              stock.read_text(), flags=re.MULTILINE)
+        if count != 1:
+            sys.exit("Unrecognized Plain desktop entry. No files changed.")
+        for p in (wrapper, generated):
+            if p.is_symlink():
+                sys.exit(f"Keeping existing symlink: {p}")
+        if wrapper.exists() and wrapper.read_text() != wrapper_text:
+            sys.exit(f"Keeping modified editor wrapper: {wrapper}")
+        if default.is_symlink() and shutil.which("omarchy-launch-editor"):
+            sys.exit(f"Keeping existing symlink: {default}")
+        write(wrapper, wrapper_text.encode(), 0o755)
+        write(generated, text.encode())
+        if not owns_link:
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            entry.symlink_to(generated)
+        if shutil.which("omarchy-launch-editor"):
+            before = default.read_bytes() if default.exists() else None
+            if before is None or before.strip() in (b"plain", b"/usr/bin/plain"):
+                # Distinguish a missing default (implicit Plain) from a saved one.
+                write(original, b"0" if before is None else b"1" + before, 0o600)
+                write(default, selected)
+        print("KeyJaya is enabled for the regular Text Editor. Open a new editor window.")
+    else:
+        if owns_link:
+            entry.unlink()
+        if original.is_file():
+            if not default.is_symlink() and default.exists() and default.read_bytes() == selected:
+                previous = original.read_bytes()
+                if previous == b"0":
+                    default.unlink()
+                elif previous.startswith(b"1"):
+                    write(default, previous[1:])
+                else:
+                    sys.exit(f"Unrecognized saved editor setting: {original}")
+            original.unlink()
+        if wrapper.is_file() and wrapper.read_text() == wrapper_text:
+            wrapper.unlink()
+        if generated.is_file() and not generated.is_symlink():
+            generated.unlink()
+        if ours.is_dir() and not any(ours.iterdir()):
+            ours.rmdir()
+        print("The regular Text Editor now uses its original input method.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("enable", "disable"))
+    setup(parser.parse_args().action == "enable")

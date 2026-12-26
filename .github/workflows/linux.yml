@@ -1,0 +1,49 @@
+name: Linux package checks
+on:
+  push:
+    branches: [main]
+    paths: ['linux/**', '.github/workflows/linux.yml']
+  pull_request:
+    paths: ['linux/**', '.github/workflows/linux.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arch-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare Arch userspace on the hosted VM
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch="$RUNNER_TEMP/arch"
+          sudo install -d -o root -g root -m 0755 "$arch"
+          image=$(docker create archlinux:base)
+          docker export "$image" | sudo tar --numeric-owner -xC "$arch"
+          docker rm "$image"
+          sudo mount --rbind /dev "$arch/dev"
+          sudo mount --make-rslave "$arch/dev"
+          sudo mount -t proc proc "$arch/proc"
+          sudo mount -t sysfs -o ro sysfs "$arch/sys"
+          sudo cp -L --remove-destination /etc/resolv.conf "$arch/etc/resolv.conf"
+          sudo chroot "$arch" pacman -Syu --noconfirm --needed base-devel git cmake ninja python \
+            fcitx5 fcitx5-gtk fcitx5-qt json-c gtk4 qt6-base qt6-svg qt6-wayland layer-shell-qt libxkbcommon libxcb dbus python-dbus python-gobject \
+            sway wtype wl-clipboard grim python-pillow mesa ttf-dejavu foot nodejs openssl nss wayland wayland-protocols chromium
+          sudo chroot "$arch" dbus-uuidgen --ensure
+          sudo chroot "$arch" useradd --create-home tester
+          sudo cp -a linux "$arch/home/tester/src"
+          sudo chroot "$arch" chown -R tester:tester /home/tester/src
+      - name: Run the headless desktop and package tests as a regular user
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch="$RUNNER_TEMP/arch"
+          sudo chroot "$arch" runuser -u tester -- /home/tester/src/bin/test -j4
+          sudo chroot "$arch" runuser -u tester -- /home/tester/src/bin/package
+          sudo chroot "$arch" runuser -u tester -- /home/tester/src/bin/test-package

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+build=${KEYJAYA_BUILD_DIR:-"$root/build"}
+cmake -S "$root" -B "$build" -G Ninja -DBUILD_TESTING=ON \
+    -DKEYJAYA_QT_EDITOR="${KEYJAYA_QT_EDITOR:-ON}" -DKEYJAYA_EXPERIMENTAL="${KEYJAYA_EXPERIMENTAL:-OFF}"
+cmake --build "$build"
+exec ctest --test-dir "$build" --output-on-failure --no-tests=error "$@"

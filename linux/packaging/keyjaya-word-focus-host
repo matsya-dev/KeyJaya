@@ -1,0 +1,230 @@
+#!/usr/bin/python3
+"""Lend KeyJaya gestures to an extension-attested, focused Word editor on Hyprland."""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import socket
+import stat
+import struct
+import sys
+import tempfile
+import time
+
+ORIGIN = 'chrome-extension://bbhieakoiaichiopembhhleabgmladdp/'
+TTL_NS = 1_800_000_000
+MARKER = 'keyjaya-word-focus-v1'
+CHROMIUM = {'chromium','chromium-browser','google-chrome','google-chrome-stable','microsoft-edge','microsoft-edge-stable'}
+PWA = re.compile(r'(?:chrome|msedge)-(?:word[.]cloud[.]microsoft|word[.]office[.]com|onedrive[.]live[.]com|(?:[a-z0-9-]+[.])*word-edit[.]officeapps[.]live[.]com)__[^\x00-\x20/]{0,240}-(?:default|profile[ _][0-9]+)')
+LE = struct.Struct('=I')
+
+
+def private_dir(root):
+    st = root.lstat()
+    return root.is_absolute() and stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode&0o077
+
+
+def word_window_class(cls):
+    # Chromium names popups created by an unpacked extension after that
+    # extension's path-derived ID, even when the tab itself is a Word document.
+    match = re.fullmatch(r'chrome-([a-p]{32})-(?:default|profile[ _][0-9]+)', cls)
+    if not match:
+        return False
+    data = Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')
+    launcher = data/'chromium-webapps/word-window'
+    if not data.is_absolute() or not (launcher/'manifest.json').is_file():
+        return False
+    digest = hashlib.sha256(os.fsencode(launcher.resolve())).hexdigest()[:32]
+    return match[1] == digest.translate(str.maketrans('0123456789abcdef', 'abcdefghijklmnop'))
+
+
+def identity(base):
+    # No document titles or URLs are published, stored, or logged. An in-memory
+    # title equality check also catches switching tabs within one Chromium window.
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
+        s.settimeout(.05)
+        s.connect(str(base/'.socket.sock')); s.sendall(b'j/activewindow')
+        chunks=bytearray()
+        while (buf:=s.recv(8192)):
+            chunks.extend(buf)
+            if len(chunks)>65536: raise ValueError('oversized response')
+    w=json.loads(chunks)
+    addr, pid, cls, title = (w[k] for k in ('address','pid','class','title'))
+    if (not isinstance(cls,str) or cls.lower() not in CHROMIUM and not PWA.fullmatch(cls.lower()) and not word_window_class(cls.lower()) or
+            type(pid) is not int or pid<=0 or not isinstance(addr,str) or not re.fullmatch(r'0x[0-9a-fA-F]+',addr)
+            or not isinstance(title,str) or not w.get('mapped',True) or w.get('hidden') or w.get('xwayland')):
+        raise ValueError('ineligible window')
+    return addr.lower(),pid,cls,title
+
+
+def valid_shortcut(value, word):
+    if not isinstance(value, str) or len(value)>40:
+        return False
+    if value in ('ControlLeft','ControlRight'):
+        return word
+    if value in ('Ctrl+C','Ctrl+Shift+J','Backspace','Enter'):
+        return False
+    for prefix in ('Ctrl+','Alt+','Shift+','Super+'):
+        value=value.removeprefix(prefix)
+    return (value in ('Backquote','Plus','Space','Insert','Delete','Home','End','PageUp','PageDown',
+                      'ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Tab','Enter','Backspace')
+            or bool(re.fullmatch(r'F(?:[1-9]|1[0-9]|2[0-4])',value))
+            or len(value)==1 and '!'<=value<='~' and not 'a'<=value<='z' and value not in ('+','`'))
+
+
+def settings():
+    fallback={'version':1,'mode':'auto','paused':False,'wordKey':'ControlLeft','letterKey':'Backquote'}
+    base=Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')
+    if not base.is_absolute(): return fallback
+    try:
+        with os.fdopen(os.open(base/'keyjaya/control.json',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+            st=os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_size>4096: return fallback
+            raw=json.loads(f.read(4097))
+        if (not isinstance(raw,dict) or type(raw.get('version')) is not int or raw['version']!=1 or
+                type(raw.get('paused')) is not bool or raw.get('mode') not in ('auto','unicode','balaram','plain') or
+                not valid_shortcut(raw.get('wordKey'), True) or not valid_shortcut(raw.get('letterKey'), False) or
+                raw['wordKey']==raw['letterKey']):
+            return fallback
+        return {**{k:raw[k] for k in fallback}, **{k:True for k in ("spelling","contractions","italics") if raw.get(k) is True}}
+    except (OSError,TypeError,ValueError): return fallback
+
+
+# Only the focused, leased Word window can receive these fixed gestures.
+FORMAT_KEYS = {'select-word':('CTRL SHIFT','Left'), 'extend-left':('SHIFT','Left'),
+               'italic':('CTRL','i'), 'collapse-end':('','Right')}
+UNDO_KEYS = {'undo-select-word':FORMAT_KEYS['select-word'], 'undo-extend-left':FORMAT_KEYS['extend-left'],
+             'undo-select-paragraph-start':('CTRL SHIFT','Up'), 'undo-trim-right':('SHIFT','Right'),
+             'undo-remove-selection':('','BackSpace')}
+WORD_KEYS = {**FORMAT_KEYS, **UNDO_KEYS}
+
+
+def word_command(base, owner, command):
+    mods,key=WORD_KEYS[command]
+    message=f'/dispatch hl.dsp.send_shortcut({{mods="{mods}",key="{key}",window="address:{owner[0]}"}})'
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+        client.settimeout(.2)
+        client.connect(str(base/'.socket.sock'))
+        client.sendall(message.encode('ascii'))
+        return client.recv(64).strip()==b'ok'
+
+
+def reply(active):
+    out={'active':active}
+    if active: out['settings']=settings()
+    payload=json.dumps(out,separators=(',',':')).encode()
+    sys.stdout.buffer.write(LE.pack(len(payload))+payload); sys.stdout.buffer.flush()
+
+
+class Lease:
+    def __init__(self,root):
+        self.root=root; self.record=root/MARKER; self.expires=0
+        self.pid=os.getpid(); self.path=root/f'keyjaya-word-focus-{self.pid}.sock'
+        self.server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        self.server.bind(str(self.path)); self.server.listen(4)
+        self.lock=os.fdopen(os.open(root/(MARKER+'.lock'),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600),'rb')
+
+    def update(self,expires,detected="unknown",effective="unknown"):
+        fcntl.flock(self.lock,fcntl.LOCK_EX)
+        try:
+            if expires:
+                with tempfile.NamedTemporaryFile(mode='w',dir=self.root,prefix='.keyjaya-word-focus-',delete=False) as f:
+                    f.write(f'{self.pid} {expires} {detected} {effective}\n')
+                os.replace(f.name,self.record)
+            elif self.record.is_file() and self.record.read_bytes().split()[:1]==[str(self.pid).encode()]:
+                self.record.unlink()
+            self.expires=expires
+        finally: fcntl.flock(self.lock,fcntl.LOCK_UN)
+
+    def close(self):
+        try: self.update(0)
+        finally:
+            self.lock.close(); self.server.close(); self.path.unlink(missing_ok=True)
+
+
+def session(root,base):
+    os.umask(0o077)
+    with contextlib.ExitStack() as stack:
+        events=stack.enter_context(socket.socket(socket.AF_UNIX,socket.SOCK_STREAM))
+        events.settimeout(.2); events.connect(str(base/'.socket2.sock')); events.setblocking(False)
+        lease=Lease(root); stack.callback(lease.close)
+        owner=None; packet=bytearray(); lines=bytearray()
+        def drain_events():
+            while True:
+                try: chunk=events.recv(8192)
+                except BlockingIOError: break
+                if not chunk: raise EOFError
+                lines.extend(chunk)
+                if len(lines)>262144: raise ValueError('oversized compositor message')
+                while b'\n' in lines:
+                    event,_,rest=lines.partition(b'\n'); lines[:]=rest
+                    name,_,payload=event.partition(b'>>')
+                    if not owner: continue
+                    addr=bytes(payload.split(b',',1)[0]).lower().removeprefix(b'0x')
+                    own=owner[0][2:].encode()
+                    if (name==b'activewindowv2' and addr!=own or
+                            name in (b'windowtitlev2',b'closewindow') and addr==own):
+                        return False
+            return True
+        while True:
+            if lease.expires and time.monotonic_ns()>=lease.expires: break
+            wait=max(0,(lease.expires-time.monotonic_ns())/1e9) if lease.expires else 3
+            ready=select.select([0,events,lease.server],[],[],wait)[0]
+            if not ready or not drain_events(): break
+            if 0 in ready:
+                buf=os.read(0,4096)
+                if not buf: break
+                packet.extend(buf)
+                if len(packet)>8192: break
+                while len(packet)>=4:
+                    size=LE.unpack_from(packet)[0]
+                    if size==0 or size>64: raise ValueError('invalid message')
+                    if len(packet)<4+size: break
+                    data=json.loads(packet[4:4+size]); del packet[:4+size]
+                    if (isinstance(data,dict) and set(data)=={'command'} and
+                            isinstance(data['command'],str) and data['command'] in WORD_KEYS):
+                        cfg=settings()
+                        if (owner and lease.expires>time.monotonic_ns() and (cfg.get('italics') or data['command'] in UNDO_KEYS) and
+                                not cfg['paused'] and identity(base)==owner and drain_events()):
+                            word_command(base,owner,data['command'])
+                        continue
+                    if (type(data) is not dict or 'focused' not in data or not set(data) <= {'focused','detected','effective'} or
+                            type(data['focused']) is not bool or data.get('detected','unknown') not in ('balaram','unicode','unknown') or
+                            data.get('effective','unknown') not in ('balaram','unicode','unknown','plain')):
+                        raise ValueError('invalid message')
+                    if not data['focused']: return
+                    current=identity(base)
+                    if owner and owner!=current: return
+                    owner=current
+                    if not drain_events(): return
+                    detected=data.get('detected','unknown')
+                    lease.update(time.monotonic_ns()+TTL_NS,detected,data.get('effective',detected))
+                    reply(True)
+            if lease.server in ready:
+                with lease.server.accept()[0] as c:
+                    # No bytes arrive from Fcitx; even the key that prompted
+                    # the check is private. Return one bounded yes/no response.
+                    if struct.unpack('3i',c.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]!=os.getuid():
+                        continue
+                    valid=(owner and lease.expires>time.monotonic_ns() and identity(base)==owner and drain_events())
+                    with contextlib.suppress(BrokenPipeError): c.sendall(b'1' if valid else b'0')
+                    if not valid: return
+
+
+def main():
+    if len(sys.argv)!=2 or sys.argv[1]!=ORIGIN: return 1
+    try:
+        root=Path(os.environ['XDG_RUNTIME_DIR'])
+        sig=os.environ['HYPRLAND_INSTANCE_SIGNATURE']
+        if not private_dir(root) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,180}',sig) or sig in ('.','..'): return 1
+        session(root,root/'hypr'/sig)
+    except (OSError,ValueError,EOFError,KeyError,TypeError): pass
+    try: reply(False)
+    except (OSError,ValueError): pass
+    return 0
+
+if __name__=='__main__': sys.exit(main())

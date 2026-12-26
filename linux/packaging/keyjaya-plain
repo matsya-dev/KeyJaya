@@ -1,0 +1,5 @@
+#!/bin/sh
+# Select the verified Qt input context only for this instance of Plain.
+export QT_IM_MODULE=keyjaya
+export QT_IM_MODULES=keyjaya
+exec /usr/bin/plain "$@"

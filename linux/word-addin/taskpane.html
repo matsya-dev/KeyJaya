@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KeyJaya for Word</title><link rel="stylesheet" href="taskpane.css">
+<script src="https://officeapis.public.onecdn.static.microsoft/1/office.js"></script>
+<script defer src="encoding-data.js"></script><script defer src="encoding.js"></script><script defer src="word.js"></script><script defer src="taskpane.js"></script></head>
+<body><main><h1>KeyJaya for Word</h1>
+<p>Place the caret after a word or select it. KeyJaya reads the font of that text before converting it.</p>
+<button id="word" disabled>Convert word or short trigger</button>
+<p class="hint">In the document, use Ctrl+Alt+J.</p>
+<button id="letter" disabled>Cycle preceding letter</button>
+<p class="hint">In the document, use Ctrl+Alt+L.</p>
+<button id="font" disabled>Check font at caret</button>
+<p id="status" role="status" aria-live="polite">Open this add-in from Word.</p>
+<p>ScaGoudy uses Balaram legacy encoding. Other fonts such as Aptos and ScaGoudy Unicode use Unicode. Word’s Undo restores your original text.</p>
+</main></body></html>

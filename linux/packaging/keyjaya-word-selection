@@ -1,0 +1,339 @@
+#!/usr/bin/python3
+"""Convert an explicitly selected word in Chromium Word. Never sends paste or types into a window."""
+import argparse
+from contextlib import contextmanager, nullcontext, suppress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess as sp
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+
+class Refused(Exception):
+    """A static, user-facing reason. Never log clipboard contents or source URLs."""
+
+
+ALLOWED_HOSTS = {"onedrive.live.com", "word.cloud.microsoft", "word-edit.officeapps.live.com"}
+CHROMIUM = {"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable"}
+HELPER = "/usr/lib/keyjaya/keyjaya-word-offer"
+PARSER = "/usr/lib/keyjaya/clipboard.js"
+
+
+STATUS_NAME = "keyjaya-word-selection-status.json"
+STAGES = {"focus", "clipboard", "copy", "origin", "read", "convert", "publish"}
+RESULTS = {"running", "refused", "error", "ready-balaram", "ready-unicode", "ready-plain"}
+SUCCESS = {
+    "balaram": "Balaram conversion ready. Keep the Word selection highlighted and press Ctrl+V.",
+    "plain": "Expansion without diacritics ready. Keep the Word selection highlighted and press Ctrl+V.",
+    "unicode": "Unicode conversion ready. Keep the Word selection highlighted and press Ctrl+V.",
+}
+COPY_AGAIN = "Select one word or letter in Word, press Ctrl+C, then use the KeyJaya shortcut."
+
+
+def write_status(stage, result):
+    """Best-effort last-run diagnostics. Both fields come from closed enums."""
+    if stage not in STAGES or result not in RESULTS:
+        return
+    location = os.environ.get("XDG_RUNTIME_DIR")
+    if not location:
+        return
+    tmp = None
+    try:
+        base = Path(location)
+        if (not base.is_absolute() or base.is_symlink() or not base.is_dir() or
+                base.stat().st_uid != os.getuid() or base.stat().st_mode & 0o077):
+            return
+        with tempfile.NamedTemporaryFile(mode="w", dir=base, prefix=".keyjaya-word-", delete=False) as f:
+            tmp = f.name
+            json.dump({"stage": stage, "result": result}, f, separators=(",", ":"))
+            f.write("\n")
+        os.replace(tmp, base / STATUS_NAME)
+        tmp = None
+    except OSError:
+        pass
+    finally:
+        if tmp is not None:
+            with suppress(OSError):
+                os.unlink(tmp)
+
+
+def word_origin(raw):
+    try:
+        value = raw.decode("utf-8", "strict")
+        if (not value or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+                or "\\" in value):
+            return False
+        url = urlsplit(value)
+        return (url.scheme == "https" and url.username is None and url.password is None and
+                url.port in (None, 443) and url.hostname in ALLOWED_HOSTS and
+                url.netloc.lower() in {url.hostname, f"{url.hostname}:443"})
+    except (UnicodeError, ValueError):
+        return False
+
+
+def chromium_window(cls):
+    if not isinstance(cls, str):
+        return False
+    name = cls.casefold()
+    return name in CHROMIUM or bool(re.fullmatch(
+        r"(?:chrome|msedge)-(?:word[.]cloud[.]microsoft|word[.]office[.]com|onedrive[.]live[.]com)__-(?:default|profile[ _][0-9]+)",
+        name))
+
+
+def window():
+    snap = sp.run(["hyprctl", "-j", "activewindow"], check=True, stdout=sp.PIPE,
+                  stderr=sp.DEVNULL, timeout=2)
+    try:
+        info = json.loads(snap.stdout)
+        addr, pid, cls, title = (info[k] for k in ("address", "pid", "class", "title"))
+        if (not re.fullmatch("0x[0-9a-fA-F]+", addr) or type(pid) is not int or pid <= 0 or
+                not chromium_window(cls) or not isinstance(title, str) or info.get("xwayland") or
+                not info.get("mapped", True) or info.get("hidden")):
+            raise ValueError()
+        return addr.lower(), pid, cls, title
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Refused("Keep Word focused in Chromium while pressing the KeyJaya shortcut.") from None
+
+
+class Focus:
+    """Sample the complete window identity, and detect focus away and back between samples."""
+    def __init__(self):
+        self.events = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.buffer = b""
+
+    def __enter__(self):
+        try:
+            sock = Path(os.environ["XDG_RUNTIME_DIR"]) / "hypr" / os.environ["HYPRLAND_INSTANCE_SIGNATURE"] / ".socket2.sock"
+            self.events.connect(str(sock))
+            self.events.setblocking(False)
+            self.identity = window()
+            self.check()
+            return self
+        except BaseException:
+            self.events.close()
+            raise
+
+    def __exit__(self, *args):
+        self.events.close()
+
+    def check(self):
+        if window() != self.identity:
+            raise Refused("Word focus or document changed. Copy the selection again.")
+        address = self.identity[0].removeprefix("0x").encode()
+        while True:
+            try:
+                chunk = self.events.recv(16384)
+            except BlockingIOError:
+                break
+            if not chunk:
+                raise Refused("Lost the desktop focus monitor.")
+            self.buffer += chunk
+            if len(self.buffer) > 512 * 1024:
+                raise Refused("Could not verify a stable Word window.")
+            while b"\n" in self.buffer:
+                event, self.buffer = self.buffer.split(b"\n", 1)
+                name, _, payload = event.partition(b">>")
+                win = payload.partition(b",")[0].lower().removeprefix(b"0x")
+                if ((name == b"activewindowv2" and win != address) or
+                    (name in {b"closewindow", b"windowtitlev2"} and win == address)):
+                    raise Refused("Word focus or document changed. Copy the selection again.")
+
+    def copy(self):
+        self.check()
+        address, pid, _, _ = self.identity
+        # Recheck inside the compositor in the same Lua invocation as dispatch.
+        # Only the typed/validated address and numeric PID are interpolated.
+        lua = (f'local w=hl.get_active_window(); if w and w.address:lower()=="{address}" and w.pid=={pid} then '
+               f'hl.dispatch(hl.dsp.send_shortcut({{mods="CTRL", key="C", window="address:{address}"}})); '
+               'return "KEYJAYA_COPY_SENT" end; return "CHANGED"')
+        out = sp.run(["hyprctl", "repl", lua], check=True, capture_output=True, timeout=2)
+        if out.stdout.strip() not in {b"KEYJAYA_COPY_SENT", b'"KEYJAYA_COPY_SENT"'}:
+            raise Refused("Could not send Copy to the original Word window.")
+        self.check()
+
+
+class Offer:
+    def __init__(self, process):
+        self.p = process
+        self.published = False
+
+    def send(self, data):
+        self.p.stdin.write(data)
+        self.p.stdin.flush()
+
+    def line(self, expected):
+        header = self.p.stdout.readline(96).split()
+        if not header or header[0] != expected:
+            raise Refused("No matching Word copy is available. " + COPY_AGAIN)
+        return header[1:]
+
+    def read_fields(self, expected, limits):
+        header = self.line(expected)
+        if len(header) != len(limits):
+            raise Refused("Invalid clipboard response.")
+        parts = []
+        for size, limit in zip(header, limits):
+            if not size.isdigit() or not (0 < int(size) <= limit):
+                raise Refused("The selection is missing or too large.")
+            part = self.p.stdout.read(int(size))
+            if len(part) != int(size):
+                raise Refused("Clipboard data transfer was interrupted.")
+            parts.append(part)
+        return parts
+
+    def publish(self, plain):
+        if not 0 < len(plain) <= 2048:
+            raise Refused("Converted Word selection exceeds the clipboard limit.")
+        # Plain text lets Word use the formatting of the selected destination.
+        self.send(f"SET 0 {len(plain)}\n".encode() + plain)
+        self.line(b"SET")
+        self.published = True
+
+
+@contextmanager
+def session(existing, helper=HELPER):
+    proc = sp.Popen([helper, *(["--from-copy"] if existing else [])], stdin=sp.PIPE, stdout=sp.PIPE,
+                    stderr=sp.DEVNULL, start_new_session=True)
+    offer = Offer(proc)
+    try:
+        offer.line(b"READY")
+        yield offer
+    finally:
+        with suppress(BrokenPipeError):
+            proc.stdin.close()
+        proc.stdout.close()
+        if not offer.published:  # after successful SET it owns the clipboard until replaced
+            proc.terminate()
+            proc.wait(timeout=2)
+
+
+def selection_controls():
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")
+    if not base.is_absolute():
+        return "auto", False
+    try:
+        with (base/"keyjaya/control.json").open("rb") as f:
+            data = json.loads(f.read(4097))
+        if (not isinstance(data, dict) or data.get("version") != 1 or
+                data.get("mode") not in ("auto", "unicode", "balaram", "plain") or type(data.get("paused")) is not bool):
+            return "auto", False
+        return data["mode"], data["paused"]
+    except (OSError, ValueError, UnicodeError):
+        return "auto", False
+
+
+def convert(kind, html, plain, parser=PARSER):
+    try:
+        obj = {"html": html.decode("utf-8"), "plain": plain.decode("utf-8"), "preference": selection_controls()[0]}
+    except UnicodeError:
+        raise Refused("The Word selection is not valid UTF-8.") from None
+    cmd = sp.run(["node", parser, kind], input=json.dumps(obj).encode(), stdout=sp.PIPE,
+                 stderr=sp.PIPE, timeout=4)
+    if cmd.returncode:
+        # Only display known fixed messages. Errors from Node or clipboard
+        # parsers must not put document text or markup into notifications.
+        known = {
+            b"There is no conversion for this selection.": "There is no conversion for the copied word or letter.",
+            b"Select exactly one letter to cycle.": "For letter cycling, select and copy exactly one letter in Word.",
+            b"The local KeyJaya dictionary is unavailable.": "The local KeyJaya dictionary is unavailable.",
+            b"Word copied more than one font. Select a single font run.": "Several fonts were copied. Select and copy one word in a single font.",
+        }
+        raise Refused(known.get(cmd.stderr.strip(), "Word did not provide one convertible token and a single font. " + COPY_AGAIN))
+    result = json.loads(cmd.stdout)
+    if (not isinstance(result.get("text"), str) or not result["text"] or result["text"] == obj["plain"]
+            or result.get("original") != obj["plain"] or not result.get("font")
+            or result.get("mode") not in {"balaram", "unicode", "plain"}):
+        raise Refused("No verified conversion was available for this Word selection.")
+    return result
+
+
+def execute(kind, *, existing=False, inspect=False, focus_factory=Focus, session_factory=session, converter=convert,
+            progress=lambda stage: None):
+    if selection_controls()[1] and not inspect:
+        raise Refused("KeyJaya is paused. Choose Resume conversions in its tray menu.")
+    progress("focus")
+    with (nullcontext(None) if inspect else focus_factory()) as focus:
+        progress("clipboard")
+        with session_factory(existing or inspect) as offer:
+            if focus:
+                progress("focus")
+                focus.check()
+            if not (existing or inspect):
+                progress("copy")
+                offer.send(b"ARM\n")
+                offer.line(b"ARMED")
+                focus.copy()
+            progress("clipboard")
+            offer.send(b"CAPTURE\n")
+            origin, = offer.read_fields(b"SOURCE", (8192,))
+            progress("origin")
+            if not word_origin(origin):
+                raise Refused("The clipboard does not identify a supported Word website. " + COPY_AGAIN)
+            if focus:
+                progress("focus")
+                focus.check()
+            progress("read")
+            offer.send(b"READ\n")
+            html, plain = offer.read_fields(b"OFFER", (512 * 1024, 4096))
+            if focus:
+                progress("focus")
+                focus.check()
+            progress("convert")
+            result = converter(kind, html, plain)
+            if inspect:
+                return {k: result[k] for k in ("original", "text", "font", "mode")}
+            progress("focus")
+            focus.check()
+            progress("publish")
+            if selection_controls()[1]:
+                raise Refused("KeyJaya is paused. The clipboard was not replaced.")
+            offer.publish(result["text"].encode("utf-8"))
+    return result["mode"]
+
+
+def message(text):
+    if shutil.which("omarchy-notification-send"):
+        try:
+            sp.run(["omarchy-notification-send", "--transient", "-t", "4500", "KeyJaya", text],
+                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=2)
+        except (OSError, sp.TimeoutExpired):
+            pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--from-copy", action="store_true", help="convert the explicit existing Word copy in the focused browser")
+    group.add_argument("--inspect-copy", action="store_true", help="show the proposed conversion from the existing Word copy without changing the clipboard or using a window")
+    ap.add_argument("action", choices=("word", "letter"))
+    args = ap.parse_args()
+    stage = None
+
+    def step(current):
+        nonlocal stage
+        if current != stage and not args.inspect_copy:
+            stage = current
+            write_status(stage, "running")
+
+    try:
+        result = execute(args.action, existing=args.from_copy, inspect=args.inspect_copy, progress=step)
+    except (Refused, OSError, ValueError, KeyError, sp.SubprocessError) as e:
+        reason = str(e) if isinstance(e, Refused) else "Could not reach the Word clipboard tools or verify desktop focus."
+        if not args.inspect_copy:
+            write_status(stage, "refused" if isinstance(e, Refused) else "error")
+            message(reason)
+        ap.exit(1, reason + "\n")
+    if args.inspect_copy:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        write_status("publish", "ready-" + result)
+        message(SUCCESS[result])
+
+
+if __name__ == "__main__":
+    main()

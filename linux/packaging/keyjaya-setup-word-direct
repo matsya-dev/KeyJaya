@@ -1,0 +1,156 @@
+#!/usr/bin/python3
+"""Manage KeyJaya's entry in the Omarchy Chromium launcher flags for this user."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import tempfile
+
+EXT = "/usr/share/keyjaya/word-direct"
+PREFIX = "--load-extension="
+# Operate on complete arguments, preserving comments, quotation and paths in other flags.
+ARG = re.compile(r"""(?:[^\s"'\\]|\\.|'(?:[^']*)'|"(?:[^"]*)")+""")
+MARK = "# KeyJaya Word direct"
+
+
+def arguments(raw):
+    result = []
+    for line in raw.splitlines(keepends=True):
+        if line.lstrip().startswith("#"):
+            continue
+        for arg in shlex.split(line):
+            result.append(arg)
+    return result
+
+
+def compatible(options, env_options):
+    flags = options + env_options
+    if "--disable-extensions" in flags:
+        raise ValueError("Chromium extensions are disabled by a startup flag. No settings were changed.")
+    restrictions = [f.split("=", 1)[1] for f in flags if f.startswith("--disable-extensions-except=")]
+    if "--disable-extensions-except" in flags or (restrictions and EXT not in restrictions[-1].split(",")):
+        raise ValueError("Chromium restricts extensions to a list that excludes KeyJaya. No settings were changed.")
+    for arg in reversed(env_options):
+        if arg.startswith(PREFIX):
+            if EXT not in arg[len(PREFIX):].split(","):
+                raise ValueError("CHROMIUM_USER_FLAGS overrides the extension list. No settings were changed.")
+            break
+
+
+def adjust(raw, enable, env_flags=""):
+    text = os.fsdecode(raw)
+    lines = text.splitlines(keepends=True)
+    options = arguments(text)
+    if enable:
+        compatible(options, shlex.split(env_flags))
+    hits = []
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("#"):
+            continue
+        for match in ARG.finditer(line):
+            values = shlex.split(match[0])
+            if len(values) == 1 and values[0].startswith(PREFIX):
+                hits.append((i, match, values[0][len(PREFIX):]))
+    if enable:
+        if hits:
+            i, m, value = hits[-1]  # Chromium uses the last value for a repeated switch.
+            if EXT not in value.split(","):
+                addition = ("," if value else "") + EXT
+                lines[i] = lines[i][:m.end()] + addition + lines[i][m.end():]
+            return os.fsencode("".join(lines))
+        newline = "\r\n" if "\r\n" in text else "\n"
+        # Preserve a missing final newline when undoing this managed block.
+        gap = newline if text and not text.endswith("\n") else ""
+        marker = MARK + (" (joined)" if gap else "")
+        return os.fsencode(text + gap + marker + newline + PREFIX + EXT + newline)
+
+    # Restore the exact old file when we added an entire line of our own.
+    pattern = r"(?m)^" + re.escape(MARK) + r"( \(joined\))?(\r?\n)" + re.escape(PREFIX + EXT) + r"(?:\r?\n|$)"
+    for m in reversed(list(re.finditer(pattern, text))):
+        start = m.start()
+        if m[1] and text[:start].endswith(m[2]):
+            start -= len(m[2])
+        text = text[:start] + text[m.end():]
+    if text != "".join(lines):
+        return adjust(os.fsencode(text), False)
+
+    for i, m, value in reversed(hits):
+        entries = value.split(",")
+        if EXT not in entries:
+            continue
+        others = [entry for entry in entries if entry != EXT]
+        original = m[0]
+        if others and original.endswith("," + EXT) and entries.count(EXT) == 1:
+            replacement = original[:-len(EXT)-1]
+        elif others:
+            replacement = shlex.quote(PREFIX + ",".join(others))
+        else:
+            replacement = ""
+        line = lines[i][:m.start()] + replacement + lines[i][m.end():]
+        lines[i] = line if line.strip() else ""
+    return os.fsencode("".join(lines))
+
+
+def configure(action, config):
+    if action == "enable":
+        manifest = json.loads((Path(EXT) / "manifest.json").read_bytes())
+        if manifest.get("manifest_version") != 3:
+            raise ValueError("Install the KeyJaya Word extension files before enabling it.")
+    # Preserve dotfiles symlinks to a user-owned file. Do not edit system-owned defaults.
+    path = config.resolve()
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError(f"The Chromium flags file is not a regular file owned by this user: {path}")
+        old = path.read_bytes()
+    except FileNotFoundError:
+        info, old = None, b""
+    # Distinguish a previously absent flags file from an existing, empty one.
+    # Remove a newly created file on disable only if it has no unrelated content.
+    newfile_header = b"# KeyJaya created this Chromium flags file\n"
+    content = old.removeprefix(newfile_header)
+    created = old.startswith(newfile_header) or (info is None and action == "enable")
+    new = adjust(content, action == "enable", os.environ.get("CHROMIUM_USER_FLAGS", ""))
+    if created and new and action == "enable":
+        new = newfile_header + new
+    if old != new and created and not new:
+        if path.read_bytes() != old:
+            raise ValueError("The Chromium flags file changed during setup. Try again.")
+        path.unlink()
+    elif old != new:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                os.fchmod(f.fileno(), stat.S_IMODE(info.st_mode) if info else 0o600)
+                f.write(new)
+            if (path.read_bytes() if path.exists() else b"") != old:
+                raise ValueError("The Chromium flags file changed during setup. Try again.")
+            os.replace(tmp, path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+    if action == "enable":
+        print("KeyJaya Word direct is enabled for the next Chromium start. No windows were closed.")
+        print(f"To use it now, open chrome://extensions, enable Developer mode and load unpacked from {EXT}.")
+        print("Save the document and reload its Word window.")
+    else:
+        print("Removed KeyJaya from Chromium’s startup flags. No windows were closed.")
+        print("If you loaded it through chrome://extensions, remove the extension there too.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["enable", "disable"])
+    args = parser.parse_args()
+    if os.geteuid() == 0:
+        parser.error("Run this command as your desktop user.")
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    if not base.is_absolute():
+        parser.error("XDG_CONFIG_HOME must be an absolute path.")
+    try:
+        configure(args.action, base / "chromium-flags.conf")
+    except (ValueError, OSError) as e:
+        parser.exit(1, f"{e}\n")

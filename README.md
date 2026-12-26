@@ -8,44 +8,16 @@
 
 Kṛṣṇa is in Ctrl.
 
-KeyJaya adds diacritics, expands abbreviations, and converts text between ASCII,
-Unicode, Balarama (Legacy), ITRANS, Devanagari, and Bengali script. It runs in the
-Windows system tray and the macOS menu bar, on the same conversion engine and
-dictionaries.
+KeyJaya adds diacritics, expands abbreviations, and inserts scripture references as you type. It is available for Windows, macOS, and Arch Linux x86_64. The Windows and macOS apps also convert between ASCII, Unicode, Balarama (Legacy), ITRANS, Devanagari, and Bengali script.
 
-## Download
+<!-- macOS: once a release includes KeyJaya-Setup.pkg, replace the macOS download cell with:
+     [Mac installer (.pkg)](https://github.com/matsya-dev/KeyJaya/releases/latest/download/KeyJaya-Setup.pkg) -->
 
-<!-- macOS: once a release includes KeyJaya-Setup.pkg, replace the "coming with the next
-     release" text below with:
-     **[Download KeyJaya-Setup.pkg](https://github.com/matsya-dev/KeyJaya/releases/latest/download/KeyJaya-Setup.pkg)** -->
-
-<table>
-<tr>
-<th width="50%">Windows</th>
-<th width="50%">macOS</th>
-</tr>
-<tr>
-<td valign="top">
-
-**[Download KeyJaya Setup (.exe)](https://github.com/matsya-dev/KeyJaya/releases/latest)**
-
-Windows x64 with .NET Framework 4.8
-
-</td>
-<td valign="top">
-
-**KeyJaya-Setup.pkg**: coming with the next release.
-Until then, [build it from source](mac/README.md#build-from-source).
-
-macOS 13 Ventura or later, Apple silicon or Intel
-
-</td>
-</tr>
-</table>
-
-Both installers include the dictionaries and everything else KeyJaya needs. You don't
-need developer tools, Python, Homebrew or .NET. [User guide](docs/USER_GUIDE.md)
-· [Mac guide](mac/README.md)
+| Platform | Download | Setup |
+| --- | --- | --- |
+| Windows x64 | [Windows installer](https://github.com/matsya-dev/KeyJaya/releases/latest) | [Windows user guide](docs/USER_GUIDE.md) |
+| macOS 13 or later (Apple silicon or Intel) | KeyJaya-Setup.pkg: coming with the next release ([build from source](mac/README.md#build-from-source) until then) | [Mac guide](mac/README.md) |
+| Arch Linux x86_64 | [Linux 0.6.0 package and checksum](https://github.com/matsya-dev/KeyJaya/releases/tag/linux-v0.6.0) | [Linux quickstart](linux/packaging/QUICKSTART.md) |
 
 ## What you can do
 
@@ -58,26 +30,19 @@ need developer tools, Python, Homebrew or .NET. [User guide](docs/USER_GUIDE.md)
 - Auto-correct common English typing mistakes and auto-insert apostrophes to contractions.
 - Check Word shortcut conflicts from Customize shortcuts without changing Word's assignments (Windows).
 
-## Get started
-
-<table>
-<tr>
-<th width="50%">Windows</th>
-<th width="50%">macOS</th>
-</tr>
-<tr>
-<td valign="top">
+## Get started on Windows
 
 1. Download the **KeyJaya Setup** `.exe` from the latest release and run it.
-2. Find the white **की** icon in the system tray.
+2. Verify the white **की** icon is in the Windows system tray.
 3. Type `Krishna` in a text field and tap **Left Ctrl** to get `Kṛṣṇa`.
-4. Open **Cheat sheet** from the tray, or read the [user guide](docs/USER_GUIDE.md).
+4. Open **Cheat sheet** from the tray or read the [user guide](docs/USER_GUIDE.md) for all shortcuts, script conversion behaviors, triggers,
+fonts, and settings.
 
-Balarama fonts are supplied separately. See the
-[installation guide](docs/USER_GUIDE.md#installation).
+Requires **Windows x64 and .NET Framework 4.8**. Balarama fonts are supplied
+separately. See the [installation guide](docs/USER_GUIDE.md#installation) for
+setup details.
 
-</td>
-<td valign="top">
+## Get started on macOS
 
 1. Download **KeyJaya-Setup.pkg** from the latest release and open it.
    macOS may block it the first time; see [below](#macos-security-warning).
@@ -86,15 +51,25 @@ Balarama fonts are supplied separately. See the
    **Accessibility**. The welcome window takes you there.
 4. Find **की** in the menu bar, type `Krishna`, and tap **Left Control** to get `Kṛṣṇa`.
 
+Requires **macOS 13 Ventura or later** (Apple silicon or Intel); nothing else to install.
 More in the [Mac guide](mac/README.md).
 
-</td>
-</tr>
-</table>
+## Get started on Arch Linux
+
+1. Download the Linux package and its `.sha256` file from the [Linux release](https://github.com/matsya-dev/KeyJaya/releases/tag/linux-v0.6.0). Save both in the same directory.
+2. From that directory, verify the download and install it.
+
+   ```sh
+   sha256sum -c fcitx5-keyjaya-0.6.0-1-x86_64.pkg.tar.zst.sha256 && sudo pacman -U ./fcitx5-keyjaya-0.6.0-1-x86_64.pkg.tar.zst
+   ```
+
+3. Restart Fcitx 5 and reopen your GTK 4 or Qt 6 editor. Type `Krishna` and tap **Left Ctrl** for **Kṛṣṇa**.
+
+The Linux tray lets you manage short triggers, record shortcuts, and choose an encoding. In Word for the web, the Chromium extension detects ScaGoudy for Legacy encoding and Aptos for Unicode. See the [Linux guide](linux/README.md) for Word setup, terminal input, and scripture ranges.
 
 ## A few examples
 
-| Type | Then press (Windows and Mac) | Result in Unicode |
+| Type | Then press | Result in Unicode |
 | --- | --- | --- |
 | `Krishna` | Left Ctrl | `Kṛṣṇa` |
 | `Rama` | Left Ctrl repeatedly | `Rāma` → `Ramā` → `Rāmā` → `Rama` |
