@@ -370,6 +370,8 @@ bool checkUtf8(const QByteArray &byteArray) {
 
 void QFcitxPlatformInputContext::reset() {
     longCommit_ = {};
+    passageEdit_ = {};
+    passageTap_.reset();
     commitPreedit();
     if (auto *proxy = validIC()) {
         proxy->reset();
@@ -546,6 +548,8 @@ void QFcitxPlatformInputContext::setFocusObject(QObject *object) {
         return;
     }
     longCommit_ = {};
+    passageEdit_ = {};
+    passageTap_.reset();
 
     auto *proxy = validICByWindow(lastWindow_);
     commitPreedit(lastObject_);
@@ -1134,6 +1138,46 @@ bool QFcitxPlatformInputContext::filterEvent(const QEvent *event) {
         controls.refresh();
         const auto &settings = controls.get();
         const auto binding = keyjaya::shortcutFor(Key(static_cast<KeySym>(keyval), KeyStates(state)));
+        const bool wordKey = binding == settings.wordKey;
+        const bool restorePassage = passageEdit_.document && keyEvent->key() == Qt::Key_Backspace &&
+                                    keyEvent->modifiers() == Qt::NoModifier;
+        auto previous = std::exchange(passageTap_, {});
+        if ((wordKey || restorePassage) && !keyEvent->isAutoRepeat() && !settings.paused && preeditList_.isEmpty()) {
+            QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImHints);
+            QGuiApplication::sendEvent(input, &query);
+            auto handle = [&](auto *editor) {
+                if (!editor || !keyjaya::LongCommit::allowed(query) || editor->isReadOnly()) return false;
+                if (restorePassage) return !isRelease && passageEdit_.restore(*editor);
+                auto cursor = editor->textCursor();
+                if (!cursor.hasSelection() || cursor.hasComplexSelection()) return false;
+                // Delegate individual Roman tokens, including scripture references and compounds, to Fcitx.
+                const auto selected = cursor.selectedText();
+                if (std::all_of(selected.begin(),selected.end(),[](QChar c){
+                    return (c.unicode()<128 && !c.isSpace()) || c==QChar(0x2011) || c==QChar(0x2013);
+                }))
+                    return false;
+                if (keyjaya::ctrlTap(settings.wordKey)) {
+                    if (!isRelease) {
+                        if (!previous) passageTap_ = keyjaya::PassageEdit::Tap{editor,cursor.document(),cursor.position(),
+                            cursor.anchor(),cursor.document()->revision(),std::chrono::steady_clock::now()};
+                        return true;
+                    }
+                    if (!previous || previous->owner != editor || previous->document != cursor.document() ||
+                        previous->position != cursor.position() || previous->anchor != cursor.anchor() ||
+                        previous->revision != cursor.document()->revision() ||
+                        std::chrono::steady_clock::now()-previous->time > std::chrono::milliseconds(500)) return false;
+                } else if (isRelease) return false;
+                try { passageEdit_.apply(*editor, settings); }
+                catch (const std::exception &) { qWarning("KeyJaya passage dictionary unavailable"); }
+                return true;
+            };
+            if (handle(qobject_cast<QPlainTextEdit *>(input)) || handle(qobject_cast<QTextEdit *>(input))) {
+                if (restorePassage) passageEdit_ = {};
+                update(keyjaya::LongCommit::queryFlags);
+                return true;
+            }
+        }
+        if (!isRelease && keyEvent->key() != Qt::Key_Control) passageEdit_ = {};
         if (longCommit_.owner) {
             if (keyEvent->key() != Qt::Key_Backspace || keyEvent->modifiers() ||
                 keyEvent->isAutoRepeat()) longCommit_ = {};

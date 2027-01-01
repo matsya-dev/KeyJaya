@@ -32,7 +32,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path, nargs="?")
-    parser.add_argument("--upgrade-from", type=Path, help="require an upgrade from this 0.5.1, 0.5.0 or 0.4.1 package")
+    parser.add_argument("--upgrade-from", type=Path, help="require an upgrade from this earlier release package")
     parser.add_argument("--settings", type=Path, help="check copies of this control.json and its adjacent short-triggers.json")
     args = parser.parse_args()
     settings = dict(line.split("=", 1) for line in
@@ -50,7 +50,7 @@ def main():
     verify_checksum(package)
     previous = args.upgrade_from
     if previous is None:
-        for version in ("0.5.1", "0.5.0", "0.4.1"):
+        for version in ("0.6.0", "0.5.1", "0.5.0", "0.4.1"):
             archived = root / f"dist/fcitx5-keyjaya-{version}-1-x86_64.pkg.tar.zst"
             if archived.is_file():
                 previous = archived
@@ -79,14 +79,16 @@ def main():
             if digest(share / name) != manifest["data/" + name]:
                 raise SystemExit(f"Dictionary checksum mismatch for {name}")
         libraries = {p.relative_to(stage).as_posix() for p in stage.rglob("*.so")}
-        if libraries != {"usr/lib/fcitx5/libkeyjaya.so",
+        if libraries != {"usr/lib/fcitx5/libkeyjaya.so", "usr/lib/keyjaya/keyjaya_bash.so",
+                         "usr/lib/keyjaya/gtk/immodules/libkeyjaya-ghostty-im.so",
                          "usr/lib/qt6/plugins/platforminputcontexts/libkeyjayaplatforminputcontextplugin.so"}:
-            raise SystemExit("Expected the KeyJaya addon and the opt-in Qt editor input module")
+            raise SystemExit("Expected the KeyJaya addon, Bash module, Ghostty input module and Qt editor input module")
         for path in ("usr/share/fcitx5/addon/keyjaya.conf", "usr/share/doc/keyjaya/upstream/LICENSE",
                      "usr/share/doc/keyjaya/dict/SHORT-TRIGGERS.md",
                      "usr/lib/keyjaya/keyjaya-word-focus-host", "etc/chromium/native-messaging-hosts/org.keyjaya.word_focus.json",
                      "etc/chromium/native-messaging-hosts/org.keyjaya.word_lookup.json",
-                     "usr/bin/keyjaya-tray", "usr/share/applications/keyjaya-tray.desktop",
+                     "usr/bin/keyjaya-tray", "usr/bin/keyjaya-cycle-encoding", "usr/bin/keyjaya-setup-shortcuts",
+                     "usr/share/applications/keyjaya-tray.desktop",
                      "etc/xdg/autostart/keyjaya-tray.desktop", "usr/share/icons/hicolor/256x256/apps/keyjaya.png",
                      "usr/share/icons/hicolor/scalable/status/keyjayamark-symbolic.svg",
                      "usr/share/icons/hicolor/scalable/status/keyjayamark-dark.svg",
@@ -98,7 +100,7 @@ def main():
                      "usr/bin/keyjaya-setup-plain", "usr/bin/keyjaya-setup-word", "usr/bin/keyjaya-word-server",
                      "usr/lib/systemd/user/keyjaya-word-server.service", "usr/lib/keyjaya/keyjaya-word-lookup",
                      "usr/share/doc/keyjaya/word/encoding-source.md",
-                     "usr/bin/keyjaya-plain",
+                     "usr/bin/keyjaya-plain", "usr/bin/keyjaya-codex", "usr/lib/keyjaya/keyjaya-terminal-choices",
                      "usr/share/doc/keyjaya/qt-source/CMakeLists.txt",
                      "usr/share/licenses/keyjaya/qt/LICENSE.fcitx5-qt",
                      "usr/share/licenses/keyjaya/qt/GPL-2.0-or-later.txt"):
@@ -122,7 +124,7 @@ def main():
         manifest = json.loads((root / "word-direct/manifest.json").read_text())
         manifest["background"]["service_worker"] = worker
         assert json.loads((direct / "manifest.json").read_text()) == manifest
-        direct_assets = {"shortcuts.js", "content.js", "diagnostics.html", "diagnostics.js", "encoding-data.js", "encoding.js"}
+        direct_assets = {"shortcuts.js", "passage.css", "passage.js", "content.js", "diagnostics.html", "diagnostics.js", "encoding-data.js", "encoding.js"}
         if {p.name for p in direct.iterdir()} != direct_assets | {"corrections-data.js", "manifest.json", worker}:
             raise SystemExit("Unexpected or missing Chromium extension assets")
         for name in direct_assets:
@@ -166,6 +168,10 @@ def main():
             run(sys.executable, root / "tests/word_clipboard_e2e.py",
                 "--offer", stage / "usr/lib/keyjaya/keyjaya-word-offer",
                 "--parser", stage / "usr/lib/keyjaya/clipboard.js")
+        run(sys.executable, root / "tray/test_encoding_setup.py", stage / "usr/bin/keyjaya-setup-shortcuts")
+        if importlib.util.find_spec("dbus") and importlib.util.find_spec("gi"):
+            run("dbus-run-session", "--", sys.executable, root / "tray/test_cycle_encoding.py",
+                stage / "usr/bin/keyjaya-cycle-encoding")
         if shutil.which("sway") and importlib.util.find_spec("dbus") and importlib.util.find_spec("gi"):
             run(sys.executable, root / "tray/test_sni.py", stage / "usr/bin/keyjaya-tray", stage / "usr/share")
         env = {**os.environ, "KEYJAYA_TEST_PREFIX": str(stage)}
@@ -184,6 +190,10 @@ def main():
                 *([work / "previous-extension"] if upgraded else []))
             run(sys.executable, root / "tests/word_direct_e2e.py", "--extension", direct, "--build", build, "--personal-only", env=env)
             run(sys.executable, root / "tests/word_direct_e2e.py", "--extension", direct, "--build", build, "--references-only", env=env)
+            run(sys.executable, root / "tests/word_direct_e2e.py", "--extension", direct, "--build", build,
+                "--passages-only", "--wayland-ime", env=env)
+            run(sys.executable, root / "tests/word_direct_e2e.py", "--extension", direct, "--build", build,
+                "--paragraph-undo-only", "--wayland-ime", env=env)
         print(f"Testing packaged addon, metadata and verified dictionaries from {package.name}", flush=True)
         run("ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error", "-j4", "-L", "e2e",
             env=env)
@@ -191,8 +201,12 @@ def main():
             env = {**os.environ, "KEYJAYA_TEST_PREFIX": str(upgraded)}
             if shutil.which("chromium"):
                 run(sys.executable, root / "tests/word_direct_e2e.py", "--build", build, "--personal-only", env=env)
+                run(sys.executable, root / "tests/word_direct_e2e.py", "--build", build,
+                    "--passages-only", "--wayland-ime", env=env)
+                run(sys.executable, root / "tests/word_direct_e2e.py", "--build", build,
+                    "--paragraph-undo-only", "--wayland-ime", env=env)
             run("ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error", "-j3",
-                "-R", r"^keyjaya\.((controls|scripture)\.(gtk|qt)|terminal\.foot)$", env=env)
+                "-R", r"^keyjaya\.((controls|scripture)\.(gtk|qt)|(bash|terminal)\.foot)$", env=env)
 
 
 if __name__ == "__main__":

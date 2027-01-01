@@ -8,12 +8,16 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLockFile>
+#include <QMessageBox>
+#include <QProcess>
 #include "recorder.h"
 #include "triggereditor.h"
 #include "../addon/shortcut.hpp"
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
+#include <algorithm>
+#include <iterator>
 #include <csignal>
 #include <ctime>
 #include <fcntl.h>
@@ -22,6 +26,13 @@
 #include <unistd.h>
 
 namespace keyjaya {
+static const QList<QPair<QString, QString>> encodingModes = {
+    {"auto", "Auto"}, {"unicode", "Unicode"}, {"balaram", "Legacy"}, {"plain", "No diacritics"}
+};
+static auto encoding(const QString &mode) {
+    return std::find_if(encodingModes.cbegin(), encodingModes.cend(),
+                        [&](const auto &entry) { return entry.first == mode; });
+}
 Paths Paths::system() {
     return {QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)+"/keyjaya/control.json",
             QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)+"/keyjaya"};
@@ -40,16 +51,12 @@ bool Store::load(Control &out,QJsonObject *raw) {
     }
     if (doc.contains("version") && doc.value("version")!=QJsonValue(1)) {error="Unknown settings version.";return false;}
     Control c;
-    auto str=[&](const QString &key, QString &v, const QStringList &allowed){
-        if (!doc.contains(key)) return true;
-        if (!doc.value(key).isString() || !allowed.contains(doc.value(key).toString())) return false;
-        v=doc.value(key).toString();return true;
-    };
     auto key = [&](const char *field, QString &binding, bool word) {
         if (doc.contains(field)) binding = doc.value(field).toString();
         return validShortcut(binding.toStdString(),word);
     };
-    if (!str("mode",c.mode,{"auto","balaram","unicode","plain"}) ||
+    if (doc.contains("mode")) c.mode = doc.value("mode").toString();
+    if (encoding(c.mode) == encodingModes.cend() ||
         !key("wordKey",c.wordKey,true) || !key("letterKey",c.letterKey,false) || c.wordKey == c.letterKey ||
         (doc.contains("paused") && !doc.value("paused").isBool())) {
         error="Unknown encoding, shortcut or pause setting."; return false;
@@ -63,22 +70,37 @@ bool Store::load(Control &out,QJsonObject *raw) {
     return true;
 }
 bool Store::write(const QString &key,const QJsonValue &value) {
+    return update([&](const Control &current, QJsonObject &doc) {
+        if (key=="wordKey" || key=="letterKey") {
+            const bool word = key=="wordKey";
+            if (!validShortcut(value.toString().toStdString(),word)) {error="Choose another shortcut.";return false;}
+            if (value.toString()==(word ? current.letterKey : current.wordKey)) {
+                error="The other conversion uses this shortcut.";return false;
+            }
+        }
+        doc[key] = value;
+        return true;
+    });
+}
+bool Store::cycleEncoding(QString &displayName) {
+    return update([&](const Control &current, QJsonObject &doc) {
+        auto next = std::next(encoding(current.mode));
+        if (next == encodingModes.cend()) next = encodingModes.cbegin();
+        doc["mode"] = next->first;
+        displayName = next->second;
+        return true;
+    });
+}
+bool Store::update(const std::function<bool(const Control &, QJsonObject &)> &edit) {
     auto parent=QFileInfo(path.config).absolutePath();
     if (!QDir().mkpath(parent)) {error="Cannot create settings directory.";return false;}
     QLockFile lock(path.config+".lock");
     if (!lock.tryLock(300)) {error="Another process is updating KeyJaya settings.";return false;}
     QJsonObject doc; Control current;
     if (!load(current,&doc)) return false;
-    if (key=="wordKey" || key=="letterKey") {
-        const bool word = key=="wordKey";
-        if (!validShortcut(value.toString().toStdString(),word)) {error="Choose another shortcut.";return false;}
-        if (value.toString()==(word ? current.letterKey : current.wordKey)) {
-            error="The other conversion uses this shortcut.";return false;
-        }
-    }
     doc["version"]=1;doc["mode"]=current.mode;doc["paused"]=current.paused;
     doc["letterKey"]=current.letterKey;doc["wordKey"]=current.wordKey;
-    doc[key]=value;
+    if (!edit(current, doc)) return false;
     QSaveFile out(path.config);
     const auto data=QJsonDocument(doc).toJson();
     if (!out.open(QIODevice::WriteOnly) ||
@@ -106,7 +128,8 @@ bool Store::start(bool autostart,bool &exitWithoutTray) {
     return write("paused",false) && marker("tray-quit");
 }
 static QString label(const QString &mode) {
-    return mode=="plain" ? "No diacritics" : mode=="balaram" ? "Legacy" : mode=="unicode" ? "Unicode" : "Auto";
+    const auto entry = encoding(mode);
+    return entry == encodingModes.cend() ? QString() : entry->second;
 }
 static QString wordMode(const Paths &path) {
     // Read only the short-lived font category supplied by KeyJaya's Word
@@ -135,7 +158,7 @@ static QString wordMode(const Paths &path) {
 }
 Controller::Controller(Paths path,Handler cb):store(std::move(path)),handler(std::move(cb)) {
     summary=menu.addAction("KeyJaya");summary->setEnabled(false);
-    auto *mode=menu.addMenu("Encoding");choice(mode,"mode",{{"auto","Auto"},{"unicode","Unicode"},{"balaram","Legacy"},{"plain","No diacritics"}});
+    auto *mode=menu.addMenu("Encoding");choice(mode,"mode",encodingModes);
     auto *editorial = menu.addMenu("Editorial");
     const QList<QPair<QString,QString>> switches = {{"spelling","auto-correct"},
         {"contractions","auto-contraction"},{"italics","auto-italics"}};
@@ -152,9 +175,20 @@ Controller::Controller(Paths path,Handler cb):store(std::move(path)),handler(std
         editor.anchorToBar(tray.geometry());
         editor.exec();
     });
-    auto *keys=menu.addMenu("Conversion shortcuts");
+    auto *keys=menu.addMenu("Keyboard shortcuts");
     choice(keys->addMenu("Convert word"),"wordKey",{{"ControlLeft","Tap Left Ctrl"},{"ControlRight","Tap Right Ctrl"}});
     choice(keys->addMenu("Cycle letter"),"letterKey",{{"Backquote","Backtick (`)"},{"F8","F8"}});
+    encodingMenu=keys->addMenu("Encoding mode");
+    encodingUnassigned = encodingMenu->addAction("Unassigned");
+    encodingUnassigned->setEnabled(false);
+    encodingUnassigned->setVisible(false);
+    choice(encodingMenu,"encodingKey",{{"Shift+Super+K","Super+Shift+K"}});
+    encodingMenu->addAction("Disable shortcut", this, [this] {
+        configureEncodingKey({"disable-encoding"});
+    });
+    encodingMenu->setEnabled(!qEnvironmentVariableIsEmpty("OMARCHY_PATH") &&
+                             !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE"));
+    if (encodingMenu->isEnabled()) configureEncodingKey({"install-encoding-default"});
     menu.addSeparator();pause=menu.addAction("Pause conversions");pause->setObjectName("pause");
     connect(pause,&QAction::triggered,this,[this]{Control current;if (!store.load(current)) {fail();return;}set("paused",!current.paused);});
     auto *restart=menu.addAction("Restart KeyJaya");restart->setObjectName("restart");
@@ -182,7 +216,10 @@ void Controller::choice(QMenu *sub,const QString &field,const QList<QPair<QStrin
     for (const auto &entry: entries) {
         auto *item=sub->addAction(entry.second);item->setObjectName(entry.first);
         item->setCheckable(true);group->addAction(item);
-        connect(item,&QAction::triggered,this,[this,field,value=entry.first]{set(field,value);});
+        connect(item,&QAction::triggered,this,[this,field,value=entry.first]{
+            if (field == "encodingKey") configureEncodingKey({"set-encoding", value});
+            else set(field,value);
+        });
     }
     if (field=="mode") return;
     auto *item=sub->addAction("Record shortcut…");
@@ -191,13 +228,47 @@ void Controller::choice(QMenu *sub,const QString &field,const QList<QPair<QStrin
     group->addAction(item);
     connect(item,&QAction::triggered,this,[this,field] {
         const bool word=field=="wordKey";
-        Recorder dialog(word,word ? state.letterKey : state.wordKey);
-        if (dialog.exec()==QDialog::Accepted) set(field,dialog.binding);
-        else refresh();
+        const bool encoding = field == "encodingKey";
+        QStringList reserved{state.wordKey, state.letterKey, encodingBinding};
+        reserved.removeAll(encoding ? encodingBinding : word ? state.wordKey : state.letterKey);
+        Recorder dialog(word, reserved, encoding);
+        if (dialog.exec()!=QDialog::Accepted) {refresh();return;}
+        if (encoding) configureEncodingKey({"set-encoding", dialog.binding, QString::number(dialog.scanCode)});
+        else set(field,dialog.binding);
     });
 }
 QAction *Controller::action(const QString &name) const {return menu.findChild<QAction*>(name);}
+void Controller::configureEncodingKey(const QStringList &arguments) {
+    auto *process = new QProcess(this);
+    encodingMenu->setEnabled(false);
+    const bool interactive = arguments.first() != "install-encoding-default";
+    if (interactive) refresh();
+    auto finish = [this, process, interactive](bool success) {
+        encodingMenu->setEnabled(true);
+        if (success) {
+            encodingBinding = QString::fromUtf8(process->readAllStandardOutput()).trimmed();
+            encodingUnassigned->setVisible(encodingBinding.isEmpty());
+        } else if (interactive) {
+            auto reason = QString::fromUtf8(process->readAllStandardError()).trimmed();
+            QMessageBox::warning(nullptr, "Encoding shortcut", reason.isEmpty() ? process->errorString() : reason);
+        }
+        process->deleteLater();
+        refresh();
+    };
+    connect(process, &QProcess::errorOccurred, this, [finish](auto error) {
+        if (error == QProcess::FailedToStart) finish(false);
+    });
+    connect(process, &QProcess::finished, this, [finish](int code, QProcess::ExitStatus status) {
+        finish(status == QProcess::NormalExit && code == 0);
+    });
+    process->start(QCoreApplication::applicationDirPath() + "/keyjaya-setup-shortcuts", arguments);
+}
 bool Controller::set(const QString &key,const QJsonValue &value) {
+    if ((key == "wordKey" || key == "letterKey") && value.toString() == encodingBinding) {
+        QMessageBox::warning(nullptr, "Keyboard shortcuts", "Encoding mode uses this shortcut.");
+        refresh();
+        return false;
+    }
     if (!store.write(key,value)) {fail();return false;}
     refresh();return true;
 }
@@ -233,6 +304,11 @@ void Controller::refresh() {
     action(state.mode)->setChecked(true);
     auto showShortcut=[this](const QString &field,const QString &value) {
         auto *custom=action(field+"Custom");
+        if (value.isEmpty()) {
+            if (auto *checked = custom->actionGroup()->checkedAction()) checked->setChecked(false);
+            custom->setText("Record shortcut…");
+            return;
+        }
         for (auto *item : custom->actionGroup()->actions()) {
             if (item->objectName()==value) {item->setChecked(true);custom->setText("Record shortcut…");return;}
         }
@@ -241,6 +317,7 @@ void Controller::refresh() {
     };
     showShortcut("wordKey",state.wordKey);
     showShortcut("letterKey",state.letterKey);
+    showShortcut("encodingKey",encodingBinding);
     action("spelling")->setChecked(state.spelling);
     action("contractions")->setChecked(state.contractions);
     action("italics")->setChecked(state.italics);

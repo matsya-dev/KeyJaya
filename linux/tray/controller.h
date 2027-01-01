@@ -21,8 +21,11 @@ public:
     explicit Store(Paths p):path(std::move(p)) {}
     bool load(Control &out, QJsonObject *raw=nullptr);
     bool write(const QString &key, const QJsonValue &value);
+    bool cycleEncoding(QString &displayName);
     bool marker(const QString &name, const QByteArray &value={});
     bool start(bool autostart, bool &exitWithoutTray);
+private:
+    bool update(const std::function<bool(const Control &, QJsonObject &)> &edit);
 };
 class Controller: public QObject {
 public:
@@ -39,9 +42,13 @@ public:
 private:
     Handler handler;
     QString trayIconName;
+    QMenu *encodingMenu;
+    QAction *encodingUnassigned;
+    QString encodingBinding;
     QAction *summary=nullptr, *pause=nullptr;
     QTimer timer;
     void choice(QMenu *,const QString &field,const QList<QPair<QString,QString>> &choices);
+    void configureEncodingKey(const QStringList &arguments);
     bool set(const QString &, const QJsonValue &);
     void fail();
 };

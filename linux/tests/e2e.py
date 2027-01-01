@@ -10,6 +10,8 @@ import sys
 import tempfile
 import time
 
+from passage_regressions import ROMAN, LEGACY
+from composer_cases import run_composer
 from control_cases import run_control_cases
 from editor_cases import run_editor_end, run_plain
 from shortcut_cases import run_shortcut_cases
@@ -110,12 +112,15 @@ def session(build, toolkit, root, suite, experimental):
             check_alive()
             return next((p.name for p in run.glob("wayland-*") if p.is_socket()), None)
         os.environ["WAYLAND_DISPLAY"] = wait_for(socket, "private Wayland socket")
+        if toolkit in ("foot", "ghostty", "chatgpt"):
+            sway_socket = wait_for(lambda: next(run.glob("sway-ipc.*.sock"), None), "private Sway IPC")
+            os.environ["SWAYSOCK"] = str(sway_socket)
         # Keep a virtual keyboard on this otherwise device-free seat while the
         # short-lived wtype senders come and go.
         bg("keyboard", ["wtype", "-s", "85000"])
         modules = "keyboard,dbus,dbusfrontend,keyjaya"
         trace = "key_trace=5"
-        if toolkit == "foot":
+        if toolkit in ("foot", "ghostty", "chatgpt"):
             modules += ",wayland,waylandim"
             trace += ",wayland=5"  # Inspect the private seat's preedit, before pressing Enter.
         bg("fcitx", ["fcitx5", "-D", "-k", "--disable", "all",
@@ -147,8 +152,12 @@ def session(build, toolkit, root, suite, experimental):
             # Widget focus can precede Fcitx's asynchronous D-Bus connection.
             # Observe a harmless modifier down and up through the private IC;
             # it leaves no document contents or KeyJaya undo history.
+            fcitx_log = root / "fcitx.log"
+            start = fcitx_log.stat().st_size
             def round_trip():
-                lines = (root / "fcitx.log").read_text(errors="replace").splitlines()
+                with fcitx_log.open("rb") as log:
+                    log.seek(start)
+                    lines = log.read().decode(errors="replace").splitlines()
                 events = [line for line in lines if "Shift_R" in line and
                           (line.endswith("program: " + program) or
                            (toolkit == "gtk" and line.endswith("program: ")))]
@@ -158,8 +167,16 @@ def session(build, toolkit, root, suite, experimental):
                 return False
             wait_for(round_trip, f"{program} to send a complete key tap to Fcitx")
 
-        if toolkit == "foot":
-            run_terminal(build, root, suite, bg, keys, tap, chord, wait_for, wait_input_context)
+        if toolkit == "chatgpt":
+            run_composer(root, bg, keys, tap, chord, wait_for)
+            return
+        if toolkit in ("foot", "ghostty"):
+            try:
+                run_terminal(build, root, suite, bg, keys, tap, chord, wait_for, wait_input_context,
+                             ghostty=os.environ.get("KEYJAYA_TEST_GHOSTTY"))
+            finally:
+                for sock in run.glob("keyjaya-*/codex-*/tmux"):
+                    sp.run(["tmux", "-S", str(sock), "kill-server"], capture_output=True)
             return
         if suite == "plain":
             run_plain(root, run, start_editor, keys, tap, chord, wait_for, wait_input_context)
@@ -192,6 +209,126 @@ def session(build, toolkit, root, suite, experimental):
             arrows("Right" if caret > anchor else "Left", abs(caret-anchor), shift=True)
             lo, hi = sorted((anchor, caret))
             expect(text=text, selection=text[lo:hi])
+
+        if suite == "passages":
+            def passage_mode(mode):
+                config = Path(os.environ["XDG_CONFIG_HOME"]) / "keyjaya" / "control.json"
+                config.parent.mkdir(exist_ok=True)
+                tmp = config.with_suffix(".tmp")
+                tmp.write_text(json.dumps(dict(version=1,mode=mode,paused=False,wordKey="ControlLeft",letterKey="Backquote")))
+                tmp.replace(config)
+            for original, output, mode in (("Çré Kåñëa — raja!", "Śrī Kṛṣṇa — rāja!", "unicode"),
+                                           ("Śrī Kṛṣṇa — rāṃa!", "Çré Kåñëa — räàa!", "balaram"),
+                                           ("K and rāja", "Krsna and raja", "plain"),
+                                           ("Krishna, rāja and räja", "Kṛṣṇa, rāja and rāja", "auto")):
+                passage_mode(mode)
+                prefix, suffix = "Before [", "] after"
+                source = prefix + original + suffix
+                for backspace in (True, False):
+                    replace_field(source)
+                    select(source, len(prefix + original), len(prefix))
+                    chord("c")
+                    expect(text=source,selection=original)
+                    assert clipboard()==original
+                    tap("Control_L")
+                    expect(text=prefix + output + suffix, selection="", caret=len(prefix + output))
+                    if backspace:
+                        keys("-k", "BackSpace")
+                    else:
+                        chord("z")
+                    expect(text=source)
+            def paste(text):
+                sp.run(["wl-copy", "--", text], check=True, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                chord("a")
+                chord("v")
+                expect(text=text, selection="")
+
+            passage_mode("unicode")
+            for source, wanted in [*ROMAN, LEGACY]:
+                paste(source)
+                chord("a")
+                tap("Control_L")
+                expect(text=wanted, caret=len(wanted), selection="")
+                keys("-k", "BackSpace")
+                expect(text=source)
+                paste(wanted)
+                chord("a")
+                tap("Control_L")
+                expect(text=wanted, selection=wanted)
+                paste(wanted + " raja")
+                chord("a")
+                tap("Control_L")
+                expect(text=wanted + " rāja", selection="", caret=len(wanted) + 5)
+
+            for source, first in (("Gita","Gītā"),("Radhe","Rādhe"),("das","dās"),
+                                  ("Vasistha","Vasiṣṭha"),("gurukula","gurukula")):
+                paste(source)
+                tap("Control_L")
+                expect(text=first)
+                if first == source:
+                    tap("Control_L")
+                    expect(text="gurukūla")
+                keys("-k", "BackSpace")
+                expect(text=source)
+            if toolkit == "gtk" or os.environ["QT_IM_MODULE"] == "keyjaya":
+                state = root / "passages-multiline.json"
+                start_editor("multiline", [str(probe), str(state), "--multiline"])
+                expect(focused=True, text="")
+                for original, output, mode in (("Çré Kåñëa\nräja!", "Śrī Kṛṣṇa\nrāja!", "unicode"),
+                                              ("Śrī Kṛṣṇa\nrāṃa!", "Çré Kåñëa\nräàa!", "balaram")):
+                    passage_mode(mode)
+                    source = prefix + original + suffix
+                    for backwards in (False, True):
+                        chord("a")
+                        first, last = source.split("\n")
+                        keys(first)
+                        keys("-k", "Return")
+                        keys(last)
+                        expect(text=source)
+                        chord("Home")
+                        arrows("Right", len(prefix + original) if backwards else len(prefix))
+                        arrows("Left" if backwards else "Right", len(original), shift=True)
+                        expect(selection=original)
+                        tap("Control_L")
+                        expect(text=prefix + output + suffix, caret=len(prefix + output), selection="")
+                        if backwards:
+                            chord("z")
+                        else:
+                            keys("-k", "BackSpace")
+                        expect(text=source)
+                passage_mode("unicode")
+                source = "\n".join(row[0] for row in ROMAN[3:5])
+                wanted = "\n".join(row[1] for row in ROMAN[3:5])
+                paste(source)
+                chord("a")
+                tap("Control_L")
+                expect(text=wanted, selection="", caret=len(wanted))
+                keys("-k", "BackSpace")
+                expect(text=source)
+            if toolkit == "qt" and os.environ["QT_IM_MODULE"] == "keyjaya":
+                passage_mode("auto")
+                state = root / "passage-fonts.json"
+                start_editor("mixed-fonts",[str(probe),str(state),"--passage-fonts"])
+                source = "raja K / räja raja K / rāja"
+                expect(focused=True,selection=source)
+                wait_input_context(probe.name)
+                tap("Control_L")
+                result = "räja Kåñëa / räja rāja Kṛṣṇa / rāja"
+                expect(text=result,selection="",caret=len(result),italic="rāja Kṛṣṇa / rāja")
+                keys("-k","BackSpace")
+                expect(text=source,italic="raja K / rāja")
+                passage_mode("balaram")
+                state = root / "mixed-prose.json"
+                start_editor("mixed-prose",[str(probe),str(state),"--mixed-prose"])
+                source = "José vis-à-vis déjà vu raja"
+                expect(focused=True,selection=source)
+                wait_input_context(probe.name)
+                tap("Control_L")
+                expect(text="José vis-à-vis déjà vu räja",legacy="   vu räja")
+                keys("-k","BackSpace")
+                expect(text=source,legacy="")
+            print(f"PASS {toolkit}: both passage encodings, immediate Backspace and Ctrl+Z")
+            return
 
         if suite == "references":
             for ref, passage in UNICODE_REFERENCES:
@@ -469,16 +606,19 @@ def session(build, toolkit, root, suite, experimental):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("build", type=Path)
-    p.add_argument("toolkit", choices=("gtk", "qt", "foot"))
-    p.add_argument("--suite", choices=("editing", "shortcuts", "controls", "references", "scripture", "editor-end", "plain",
-                                      "terminal", "codex"), default="editing")
+    p.add_argument("toolkit", choices=("gtk", "qt", "foot", "ghostty", "chatgpt"))
+    p.add_argument("--ghostty", type=Path, help="path to the dedicated Ghostty executable")
+    p.add_argument("--suite", choices=("editing", "shortcuts", "controls", "passages", "references", "scripture", "editor-end", "plain",
+                                      "terminal", "bash", "codex", "typasya"), default="editing")
     p.add_argument("--experimental", action="store_true", help="test the opt-in experimental build")
     p.add_argument("--qt-editor", action="store_true", help="use the KeyJaya Qt input module")
     p.add_argument("--session", type=Path, help=argparse.SUPPRESS)
     opts = p.parse_args()
     build = opts.build.resolve()
-    if (opts.toolkit == "foot") != (opts.suite in ("terminal", "codex")):
-        p.error("Foot and --suite terminal or codex must be used together")
+    if (opts.toolkit in ("foot", "ghostty")) != (opts.suite in ("terminal", "bash", "codex", "typasya")):
+        p.error("Choose a terminal for terminal test suites")
+    if opts.toolkit == "ghostty" and opts.suite != "codex":
+        p.error("The dedicated Ghostty launcher runs Codex")
     if opts.qt_editor and opts.toolkit != "qt":
         p.error("--qt-editor applies only to Qt")
     if opts.suite == "plain" and (opts.toolkit != "qt" or not shutil.which("plain")):
@@ -532,6 +672,15 @@ def main():
                    WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
         if prefix:
             env["KEYJAYA_TEST_PREFIX"] = str(prefix)
+        if opts.toolkit == "ghostty":
+            ghostty = opts.ghostty or shutil.which("ghostty")
+            if not ghostty:
+                p.error("Provide --ghostty PATH")
+            binary = Path(ghostty).resolve()
+            share = binary.parents[1] / "share"
+            env.update(KEYJAYA_TEST_GHOSTTY=str(binary), GHOSTTY_RESOURCES_DIR=str(share / "ghostty"),
+                       TERMINFO_DIRS=f"{share}/terminfo:/usr/share/terminfo", LIBGL_ALWAYS_SOFTWARE="1",
+                       GSK_RENDERER="gl")
         if opts.experimental or opts.qt_editor:
             plugins = prefix / "lib/qt6/plugins" if prefix else build / "qt/plugins"
             module = plugins / "platforminputcontexts/libkeyjayaplatforminputcontextplugin.so"

@@ -11,6 +11,7 @@
 #include "fcitxcandidatewindow.h"
 #include "fcitxqtwatcher.h"
 #include "hybridinputcontext.h"
+#include "../passageedit.h"
 #include "../longcommit.h"
 #include <QDBusConnection>
 #include <QDBusPendingCallWatcher>
@@ -218,6 +219,8 @@ private:
     QPointer<QWindow> lastWindow_;
     QPointer<QObject> lastObject_;
     keyjaya::LongCommit longCommit_;
+    keyjaya::PassageEdit passageEdit_;
+    std::optional<keyjaya::PassageEdit::Tap> passageTap_;
     bool deliveringCommit_ = false;
     bool destroy_;
     bool virtualKeyboardVisible_;

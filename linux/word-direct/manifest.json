@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KeyJaya for Word",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Convert words, cycle spellings, expand short triggers and cycle letters in the Word document font.",
   "permissions": ["storage","nativeMessaging"],
   "background": {"service_worker": "worker.js"},
@@ -20,6 +20,7 @@
     "all_frames": true,
     "match_origin_as_fallback": true,
     "run_at": "document_start",
-    "js": ["encoding-data.js", "encoding.js", "corrections-data.js", "shortcuts.js", "content.js"]
+    "css": ["passage.css"],
+    "js": ["encoding-data.js", "encoding.js", "corrections-data.js", "shortcuts.js", "passage.js", "content.js"]
   }]
 }

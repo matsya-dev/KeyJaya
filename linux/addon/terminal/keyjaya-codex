@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Run the user's Codex CLI with immediate KeyJaya input."""
+import contextlib
+import os
+from pathlib import Path
+import select
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+
+from keyjaya_prompt import Field, open_prompt
+
+
+CONFIG = """set -g status off
+set -g prefix None
+set -g prefix2 None
+set -g default-terminal tmux-256color
+set -s escape-time 0
+set -g remain-on-exit on
+set-hook -g pane-died 'detach-client -s codex'
+unbind -a -T root
+set -g @keyjaya_revision 0
+bind -n Any { set -pF @keyjaya_revision '#{e|+:#{@keyjaya_revision},1}' ; send-keys }
+"""
+META = "#{pane_current_command} #{cursor_flag} #{pane_in_mode} #{cursor_x} #{cursor_y} #{pane_width} #{@keyjaya_revision}"
+PANE = "codex:0.0"
+
+
+def column_index(line, column):
+    for i, ch in enumerate(line):
+        if not column:
+            return i
+        # When a complex grapheme precedes the cursor, its display width can
+        # depend on the terminal. Decline ambiguous character offsets.
+        if unicodedata.combining(ch) or unicodedata.category(ch) in ("Cf", "Cc"):
+            return
+        column -= 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if column < 0:
+            return
+    if not column:
+        return len(line)
+
+
+def chat_origin(header):
+    sidebar, divider, _ = header.partition("│")
+    if divider and sidebar.strip().split("  ", 1)[0] == "Command Center":
+        # The header labels are drawn in terminal cells. One more cell
+        # separates the vertical rule from the beginning of the chat.
+        return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+                   for ch in sidebar) + 2
+    return 0
+
+
+def chat_row(line, origin):
+    if not origin:
+        return line
+    boundary = column_index(line, origin - 2)
+    if boundary is not None and line.startswith("│ ", boundary):
+        return line[boundary + 2:]
+    # A sidebar title can contain a complex grapheme. If the cell offset
+    # is ambiguous, a unique divider still identifies the chat unambiguously.
+    if boundary is None and line.count("│ ") == 1:
+        return line.partition("│ ")[2]
+    return None
+
+
+class Composer:
+    def __init__(self, tmux, ghostty):
+        self.tmux = tmux
+        self.ghostty = ghostty
+
+    def command(self, *args, data=None):
+        return subprocess.run([*self.tmux, *args], input=data or b"", capture_output=True,
+                              timeout=.25, check=True).stdout.decode()
+
+    def snapshot(self):
+        meta = self.command("display-message", "-p", "-t", PANE, META).strip()
+        fields = meta.split()
+        if len(fields) != 7 or fields[:3] != ["codex", "1", "0"]:
+            return
+        x, y, width, revision = map(int, fields[3:])
+        # Codex indents continuation rows to align them with the first row.
+        # Anchor those rows to the visible prompt before acting on the caret.
+        capture = ["capture-pane", "-pN", "-t", PANE]
+        header, _, raw_row = self.command(*capture, "-S", "0", "-E", "0", ";",
+                                          *capture, "-S", str(y), "-E", str(y)).partition("\n")
+        origin = chat_origin(header)
+        if x < origin + 2:
+            return
+        row = chat_row(raw_row.rstrip("\n"), origin)
+        if row is None:
+            return
+        x -= origin
+        width -= origin
+        prefix = 2
+        left_guard = ""
+        if not row.startswith("› "):
+            if y == 0 or not row.startswith("  "):
+                return
+            above = self.command(*capture, "-S", "0", "-E", str(y - 1)).splitlines()
+            for n, raw in enumerate(reversed(above)):
+                prior = chat_row(raw, origin)
+                if prior is None:
+                    return
+                if n == 0 and len(prior.rstrip()) >= width - 1:
+                    left_guard = "_"  # A word may straddle the row boundary.
+                if prior.startswith("› "):
+                    break
+                if not prior.startswith("  "):
+                    return
+            else:
+                return
+        caret = column_index(row, x)
+        if caret is None or caret < prefix:
+            return
+        if row.startswith("› ") and caret == prefix:
+            return  # An empty composer displays its placeholder at this caret.
+        right_guard = "_" if len(row.rstrip()) >= width - 1 else ""
+        text = left_guard + row[prefix:caret] + row[caret:].rstrip(" ") + right_guard
+        return Field(text, len(left_guard) + caret - prefix, (revision, origin, width))
+
+    def ready(self):
+        # Codex paints asynchronously, particularly during startup and reflow.
+        # Match the caret and input revision across two frames before editing.
+        deadline = time.monotonic() + .095
+        previous = None
+        while time.monotonic() < deadline:
+            current = self.snapshot()
+            if current is not None and current == previous:
+                return current
+            previous = current
+            time.sleep(.013)
+
+    def replace(self, field, start, end, value, caret):
+        self.command("load-buffer", "-b", "keyjaya", "-", data=value.encode())
+        commands = []
+        def repeat(count, key):
+            if count:
+                commands.extend(["send-keys", "-t", PANE, "-N", str(count), key, ";"])
+        repeat(end - field.caret, "Right")
+        repeat(end - start, "BSpace")
+        commands.extend(["paste-buffer", "-d", "-p", "-b", "keyjaya", "-t", PANE, ";"])
+        repeat(start + len(value) - caret, "Left")
+        if self.ghostty:
+            # Let the tmux server check the input revision in the
+            # same command queue that edits this pane. No draft text is ever
+            # interpolated into this command; it lives in the named buffer.
+            revision = field.revision[0]
+            guard = "#{==:#{@keyjaya_revision}," + str(revision) + "}"
+            edit = " ".join(commands[:-1])
+            decline = "delete-buffer -b keyjaya ; display-message -p declined"
+            return self.command("if-shell", "-F", "-t", PANE, guard, edit, decline).strip() != "declined"
+        self.command(*commands[:-1])
+
+
+def main():
+    args = sys.argv[1:]
+    explicit = args[:1] == ["--launch-command"]
+    if explicit and len(args) < 2:
+        sys.exit("Usage: keyjaya-codex --launch-command PROGRAM [ARG ...]")
+    program, args = (args[1], args[2:]) if explicit else ("codex", args)
+    cli = shutil.which(program)
+    if not cli:
+        sys.exit(f"KeyJaya could not find {program} on PATH.")
+    argv = [cli, *args]
+    if not sys.stdin.isatty() or not sys.stdout.isatty() or os.environ.get("TMUX"):
+        os.execv(cli, argv)
+    # Give help and noninteractive tools their ordinary standard streams.
+    noninteractive = {"exec", "exec-server", "app-server", "completion", "debug", "review",
+                      "login", "logout", "update", "mcp", "plugin", "features", "doctor", "sandbox",
+                      "queue", "archive", "migrate-rollouts", "migrate-nfs-db", "remote-control"}
+    if any(arg in ("--help", "-h", "--version", "-V") for arg in argv[1:]) or (
+            len(argv) > 1 and argv[1] in noninteractive):
+        os.execv(cli, argv)
+    mux = shutil.which("tmux")
+    prompt = open_prompt(allow_ghostty=True) if mux else None
+    if not prompt:
+        print("KeyJaya direct input needs tmux and a foreground Foot or Ghostty terminal.", file=sys.stderr)
+        os.execv(cli, argv)
+    with contextlib.closing(prompt), tempfile.TemporaryDirectory(dir=prompt.path.parent, prefix="codex-") as tmp:
+        config = Path(tmp) / "tmux.conf"
+        ghostty = prompt.ghostty
+        focus_config = """set -s focus-events on
+set -as terminal-features ',*:focus'
+set-hook -g client-focus-out { set -pF -t codex:0.0 @keyjaya_revision '#{e|+:#{@keyjaya_revision},1}' }
+"""
+        config.write_text(CONFIG + (focus_config if ghostty else ""))
+        tmux = [mux, "-S", str(Path(tmp) / "tmux"), "-f", str(config)]
+        pane = Composer(tmux, ghostty)
+        # Give tmux one shell command so even a standalone semicolon in a
+        # Codex argument stays part of that argument. exec preserves the pane PID.
+        terminal = subprocess.Popen([*tmux, "new-session", "-s", "codex", "--", "exec " + shlex.join(argv)])
+        def stop(signum, frame):
+            raise SystemExit(128 + signum)
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            signal.signal(sig, stop)
+        try:
+            while terminal.poll() is None:
+                if select.select([prompt.server], [], [], .10)[0]:
+                    prompt.poll(pane.snapshot, pane.replace, ready=pane.ready)
+            if terminal.returncode == 0:
+                status = pane.command("display-message", "-p", "-t", PANE, "#{pane_dead_status}").strip()
+                if status.isdigit():
+                    return int(status)
+            return terminal.returncode
+        finally:
+            subprocess.run([*tmux, "kill-server"], stdin=subprocess.DEVNULL, capture_output=True)
+            terminal.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

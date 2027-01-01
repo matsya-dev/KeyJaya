@@ -1,6 +1,6 @@
 // Word web builds with a DOM editing surface expose the caret and the document's
 // text runs inside the active native contenteditable. Never edit a canvas mirror,
-// a hidden IME proxy, a toolbar, a selection, or the system clipboard.
+// a hidden IME proxy, a toolbar, or the system clipboard.
 (() => {
   "use strict";
   const enc = globalThis.KeyJayaEncoding;
@@ -62,7 +62,7 @@
   const hasOtherMod = e => e.altKey || e.metaKey || e.shiftKey || e.getModifierState("AltGraph");
   function editingRoot(node) {
     const root = parent(node)?.closest(selector);
-    if (!root?.isContentEditable || root.getAttribute("aria-readonly") === "true" ||
+    if (!root?.isContentEditable || root.id.endsWith("_ClipboardElement") || root.getAttribute("aria-readonly") === "true" ||
         !root.contains(document.activeElement) || !document.hasFocus() ||
         (root.editContext || document.activeElement?.editContext)) return null;
     // Some Word builds have an unrelated nested edit control inside the view.
@@ -283,8 +283,9 @@
     if (kind === "word") {
       const ref=referenceAt(node,at,spot.paragraph);
       if (ref) {
-        const original=ref.original, output=enc.scripture(original,font.mode);
-        const localLookup=!/^BG/i.test(original);
+        const original=ref.original;
+        const localLookup=globalSettings.italics || !/^BG/i.test(original);
+        const output=localLookup ? null : enc.scripture(original,font.mode);
         if ((!output && !localLookup) || ref.before>original.length) return decline("Unsupported scripture reference");
         anchor=wordAnchor({root,font:font.first,original},spot.paragraph,ref.offset);
         anchor.passage=localLookup || output.includes("\u2028\u2028");
@@ -404,10 +405,76 @@
     // The insertion consumed the gesture. The caller checks the full result.
     return true;
   }
+  function scriptureClipboard(runs,range) {
+    const fragment=document.createElement("div");
+    const style=getComputedStyle(range.startContainer.parentElement);
+    for (const [text,italic] of runs) {
+      const span=document.createElement("span");
+      for (const key of ["fontFamily","fontSize","fontWeight","color","textDecorationLine","verticalAlign"])
+        span.style[key]=style[key];
+      span.style.fontStyle=italic ? "italic" : "normal";
+      span.style.whiteSpace="pre-wrap";
+      if (italic) {
+        const i=document.createElement("i");i.textContent=text;span.append(i);
+      } else span.textContent=text;
+      fragment.append(span);
+    }
+    const data=new DataTransfer();
+    data.setData("text/plain",runs.map(([text])=>text).join(""));
+    data.setData("text/html",fragment.innerHTML);
+    return data;
+  }
+  function jobRoot(job,node) {
+    return editingRoot(node) || ((job.scriptureSelection || job.historyUndo) && KeyJayaPassage.clipboardOwner(node));
+  }
+  async function selectScripture(job,t,kind,clipboard) {
+    const {anchor,output}=job, end=anchor.offset+output.length;
+    const position=()=>{
+      const point=locateWord(anchor,output);
+      return point ? caretOffset(point.paragraph) : -1;
+    };
+    try {
+      // A reference may have been invoked with the caret inside its suffix.
+      // Word must see these movements too, or its paste can target the old caret.
+      let at=position();
+      if (at<anchor.offset || at>end) return;
+      while (at<end) {
+        if (!await sendWordCommand(job,"collapse-end",()=>position()===at) ||
+            !await waitWord(job,()=>position()===at+1)) return;
+        at++;
+      }
+      if (!await selectSuffix(job) || formatJob!==job || !selectedWord(job)) return;
+      const receiver=document.activeElement;
+      if (jobRoot(job,receiver)!==job.root) return;
+      // The selection can live on Word's page while its model receives paste
+      // in the clipboard element. Keep the selection and focus exactly there.
+      const paste=new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:clipboard});
+      let accepted=!receiver.dispatchEvent(paste);
+      if (!accepted && formatJob===job && receiver===job.root && selectedDomWord(job))
+        accepted=document.execCommand("insertHTML",false,clipboard.getData("text/html"));
+      if (!accepted) {job.failure="Word did not accept the edit";return;}
+      formatJob=null;
+      const point=locateWord(anchor,t.output);
+      if (point && caretOffset(point.paragraph)===anchor.offset)
+        document.getSelection().collapse(point.node,point.end);
+      const finished=point && caretOffset(point.paragraph)===anchor.offset+t.output.length;
+      undo=kind==="undo" ? null : {root:t.root,font:t.font,original:t.original,output:t.output,kind,anchor};
+      if (t.scriptureRuns && t.typingItalic!==t.scriptureRuns.at(-1)[1]) {
+        nextTypingStyle={root:t.root,anchor,output:t.output,italic:t.typingItalic};
+        if (!t.typingItalic && job.placement)
+          guardUpright({root:t.root,anchor,output:t.output,wordModel:true,done:true},job.placement);
+      }
+      lastHandled=true;
+      last=finished ? (kind==="undo" ? "Restored original text" : "Converted") : "Sent passage to Word";
+    } finally {
+      if (formatJob===job) stopWordCommand();
+    }
+  }
   function apply(t, kind, retain, cycle) {
-    const sel = document.getSelection(), before = rawCaret(t.root);
-    const beforeSpot = before && textSpot(t.root,t.node);
+    const sel = document.getSelection();
     const span=t.anchor && locateWord(t.anchor,t.original);
+    const before=rawCaret(t.root);
+    const beforeSpot = before && textSpot(t.root,t.node);
     if (!beforeSpot || !sel.isCollapsed || !t.node.isConnected ||
         (t.anchor ? !span : t.node.substringData(t.begin,t.end-t.begin) !== t.original)) {last="Target changed before insertion"; return false;}
     // Proofing can split a short expansion into several runs before Backspace.
@@ -424,7 +491,19 @@
       startExpansionUndo(anchor,t.original,t.output,tailStart);
       return true;
     }
-    const originalPlace=landmark(t.root,t.node,beforeSpot.paragraph,t.begin,t.end);
+    const rich=t.scriptureRuns || (kind==="undo" && typeof anchor?.referenceItalic==="boolean");
+    if (rich) {
+      if (t.scriptureRuns) anchor.referenceItalic=italicAt(span.range.startContainer);
+      const clipboard=scriptureClipboard(t.scriptureRuns || [[t.output,anchor.referenceItalic]],span.range);
+      const job={root:t.root,anchor,output:t.original,scriptureSelection:true,
+        bounds:KeyJayaPassage.scriptureBounds(t.root,span.paragraph,span.range),
+        placement:officeRun(beforeSpot) && paragraphPosition(t.root,span.paragraph),
+        passage:kind==="undo" && t.original.length>maxToken,failure:"Word did not select the scripture text"};
+      formatJob=job;
+      void selectScripture(job,t,kind,clipboard);
+      return true;
+    }
+    const originalPlace=!anchor && landmark(t.root,t.node,beforeSpot.paragraph,t.begin,t.end);
     const r = span?.range || document.createRange();
     if (!span) {r.setStart(t.node,t.begin);r.setEnd(t.node,t.end);}
     sel.removeAllRanges(); sel.addRange(r);
@@ -629,6 +708,13 @@
     return point;
   }
   function selectedWord(job) {
+    if (job.scriptureSelection) {
+      const size=KeyJayaPassage.scriptureHighlight(job.bounds,job.output);
+      if (size!==null) return size===job.output.length;
+    }
+    return selectedDomWord(job);
+  }
+  function selectedDomWord(job) {
     const point=formattingWord(job), sel=document.getSelection();
     if (!point || sel.rangeCount!==1 || sel.isCollapsed) return false;
     const r=sel.getRangeAt(0);
@@ -642,7 +728,13 @@
   }
   function stopWordCommand() {
     if (!formatJob) return;
-    if (formatJob.continuation || formatJob.expansionUndo) {
+    if (formatJob.historyUndo) {formatJob=null;return;}
+    if (formatJob.scriptureSelection) {
+      const sel=document.getSelection();
+      if (formatJob.root.contains(sel.focusNode) && !sel.isCollapsed && selectedSuffixLength(formatJob)>0)
+        sel.collapseToEnd();
+      lastHandled=false;last=formatJob.failure;
+    } else if (formatJob.continuation || formatJob.expansionUndo) {
       const job=formatJob;
       if (job.expansionUndo && job.finishIfDeleted?.()) return;
       const sel=document.getSelection(), p=job.revealPage && anchoredParagraph(job.anchor);
@@ -852,6 +944,10 @@
     return locateWord(run.anchor,text);
   }
   function selectedSuffixLength(job) {
+    if (job.scriptureSelection) {
+      const size=KeyJayaPassage.scriptureHighlight(job.bounds,job.output);
+      if (size!==null) return size;
+    }
     const p=formattingWord(job), sel=document.getSelection();
     if (!p || sel.rangeCount!==1) return -1;
     const end=job.anchor.offset+job.output.length;
@@ -986,7 +1082,7 @@
   async function waitWord(job,check) {
     const deadline=performance.now()+650;
     do {
-      if (formatJob!==job || editingRoot(job.root)!==job.root) return false;
+      if (formatJob!==job || jobRoot(job,document.activeElement)!==job.root) return false;
       if (check()) return true;
       await new Promise(done=>setTimeout(done,12));
     } while(performance.now()<deadline);
@@ -997,7 +1093,7 @@
     const ticket={job,command,valid,key:null,keyUp:false,modifiers:new Set(),expires:performance.now()+650};
     expectedFormatKey=ticket;
     try {
-      const ack=await chrome.runtime.sendMessage({type:job.expansionUndo ? "keyjaya-word-undo" : "keyjaya-word-format",command});
+      const ack=await chrome.runtime.sendMessage({type:job.expansionUndo || job.passage ? "keyjaya-word-undo" : "keyjaya-word-format",command});
       ticket.posted=ack?.ok===true;
       // Wait for the entire chord. Sending Right while Ctrl or Shift from
       // the preceding command is still down moves or extends the selection.
@@ -1207,10 +1303,10 @@
     const allowed=/^[\p{L}\p{M}]+(?:[ ‑–-][\p{L}\p{M}]+)*$/u;
     const keepSpelling=now.encoding==="plain" && !/^[0-9]/.test(now.token);
     const forms=keepSpelling ? [] : [...new Set(reply.candidates.filter(v=>typeof v==="string" && v.length>0 &&
-      v.length<=256 && allowed.test(v)).map(v=>enc.encode(v,now.encoding)))].filter(v=>v!==now.original);
+      v.length<=256 && allowed.test(v)).map(v=>enc.encode(v,now.encoding)))].filter((v,i)=>v!==now.original || (i===0 && reply.candidates[0]===now.token));
     if (globalSettings.italics && reply.italic) {
       const originalItalic=italicAt(now.node);
-      if (!originalItalic && (!forms.length || now.original!==now.token || reply.current)) forms.unshift(now.original);
+      if (!originalItalic && forms[0]!==now.original && (!forms.length || now.original!==now.token || reply.current)) forms.unshift(now.original);
       if (forms.length) {
         const styles=forms.map(()=>true);
         forms.push(now.original); styles.push(originalItalic);
@@ -1220,7 +1316,7 @@
       return;
     }
     if (!forms.length) {last="No matching word";return;}
-    forms.push(now.original);
+    if (forms[0]!==now.original) forms.push(now.original);
     lastHandled=apply({...now,output:forms[0]},"word",now.original,{forms,next:1});
     if (lastHandled) return forms[0];
   }
@@ -1244,7 +1340,7 @@
     lookup=request;
     try {
       request.response=chrome.runtime.sendMessage(t.scriptureLookup ?
-        {type:"keyjaya-scripture",reference:t.original} : {type:"keyjaya-word-candidates",token:t.token});
+        {type:"keyjaya-scripture",reference:t.original,autoItalics:globalSettings.italics} : {type:"keyjaya-word-candidates",token:t.token});
       const reply=await request.response;
       if (lookup!==request) return;
       lookup=null;
@@ -1252,9 +1348,14 @@
       const now=candidate(t.root,"word");
       if (!same(t,now)) {last="Word moved the target during Ctrl";return;}
       if (t.scriptureLookup) {
-        if (!reply?.ok || !reply.passage) {last="Unsupported scripture reference";return;}
-        const output=enc.encode(reply.passage.replaceAll("\n","\u2028"),now.encoding);
-        lastHandled=apply({...now,output,shortExpansion:true},"word");
+        if (!reply?.ok) {last="Unsupported scripture reference";return;}
+        const encode=text=>enc.encode(text.replaceAll("\n","\u2028"),now.encoding);
+        if (globalSettings.italics) {
+          if (!reply.runs?.length) {last="Dictionary unavailable";return;}
+          const scriptureRuns=reply.runs.map(([text,italic])=>[encode(text),italic]);
+          const output=scriptureRuns.map(([text])=>text).join("");
+          lastHandled=apply({...now,output,scriptureRuns,typingItalic:italicAt(now.node),shortExpansion:true},"word");
+        } else if (reply.passage) lastHandled=apply({...now,output:encode(reply.passage),shortExpansion:true},"word");
       } else applyWordReply(now,reply);
     } catch {
       if (lookup===request) {lookup=null;last="Dictionary unavailable";}
@@ -1361,27 +1462,37 @@
     run.timer=setTimeout(()=>void finishFastTyping(run,revision),180);
     return true;
   }
-  function cancel() {clearContinuation();clearUprightGuard();stopWordCommand();clearFastTyping();nextTypingStyle=null;invalidateRepair(); lookup=null; pending = null; undo = null; heldShortcut = null;}
+  async function convertPassage(target, current) {
+    last = "Converting selected passage";
+    const passageFont = (run,node) => familyOf(run,node) || familyOf(target.root,node);
+    let result;
+    try {result=await KeyJayaPassage.convert(target,effectiveMode(),textSpot,passageFont,adjacent,current,globalSettings.italics);}
+    catch {result="Word did not confirm the passage edit";current.phase="unavailable";}
+    if (current===KeyJayaPassage.status()) {last=result;lastHandled=result==="Passage converted" || result==="Sent passage to Word";}
+  }
+
+  function cancel() {KeyJayaPassage.clear("focus-or-input-change");clearContinuation();clearUprightGuard();stopWordCommand();clearFastTyping();nextTypingStyle=null;invalidateRepair(); lookup=null; pending = null; undo = null; heldShortcut = null;}
 
   window.addEventListener("keydown",e => {
     if (!e.isTrusted) return;
     const ticket=expectedFormatKey;
     if (ticket && !ticket.key && performance.now()<ticket.expires &&
-        ((e.code==="ControlLeft" && ["select-word","select-paragraph-start","italic"].includes(ticket.command)) ||
+        ((e.code==="ControlLeft" && ["select-word","select-paragraph-start","italic","history"].includes(ticket.command)) ||
          (e.code==="ShiftLeft" && ["select-word","extend-left","select-paragraph-start","trim-right"].includes(ticket.command)))) {
       ticket.modifiers.add(e.code);
       return;
     }
     if (e.key==="Shift" || e.key==="Control") writerModifiers.add(e.code);
     if (ticket && !ticket.key && performance.now()<ticket.expires && !e.altKey && !e.metaKey &&
-        ((ticket.command==="remove-selection" && !e.ctrlKey && !e.shiftKey && e.key==="Backspace") ||
+        ((ticket.command==="history" && e.ctrlKey && !e.shiftKey && e.code==="KeyZ") ||
+         (ticket.command==="remove-selection" && !e.ctrlKey && !e.shiftKey && e.key==="Backspace") ||
          (ticket.command==="italic" && e.ctrlKey && !e.shiftKey && (e.code==="KeyI" || e.key.toLowerCase()==="i")) ||
          (ticket.command==="select-word" && e.ctrlKey && e.shiftKey && e.key==="ArrowLeft") ||
          (ticket.command==="select-paragraph-start" && e.ctrlKey && e.shiftKey && e.key==="ArrowUp") ||
          (ticket.command==="trim-right" && !e.ctrlKey && e.shiftKey && e.key==="ArrowRight") ||
          (ticket.command==="extend-left" && !e.ctrlKey && e.shiftKey && e.key==="ArrowLeft") ||
          (ticket.command==="collapse-end" && !e.ctrlKey && !e.shiftKey && e.key==="ArrowRight"))) {
-      if (formatJob!==ticket.job || editingRoot(e.target)!==ticket.job.root || !ticket.valid()) {
+      if (formatJob!==ticket.job || jobRoot(ticket.job,e.target)!==ticket.job.root || !ticket.valid()) {
         e.preventDefault();e.stopImmediatePropagation();
         ticket.key=e.code;
       } else {
@@ -1392,7 +1503,7 @@
     }
     if (e.repeat && heldShortcut===e.code) {e.preventDefault();e.stopImmediatePropagation();return;}
     if (e.key==="Shift" && formatJob) {pending=null;return;}
-    const root=editingRoot(e.target);
+    const root=editingRoot(e.target) || ((wordMatch(e) || e.key==="Backspace") && KeyJayaPassage.clipboardOwner(e.target));
     const generatedCtrl=ticket?.key && ticket.modifiers.has("ControlLeft") &&
       !writerModifiers.has("ControlLeft") && !writerModifiers.has("ControlRight");
     const generatedShift=ticket?.key && ticket.modifiers.has("ShiftLeft") &&
@@ -1433,6 +1544,21 @@
     else if (letterMatch(e)) {gestureSeen=letterName(); lastHandled=false;}
     if (globalSettings.paused) {last="Paused";cancel();return;}
     if (!root || composing || e.isComposing || e.keyCode === 229) { cancel(); return; }
+    if (e.key === "Backspace" && !e.repeat && !e.ctrlKey && !hasOtherMod(e) && KeyJayaPassage.undo(root,valid=>{
+      const job={root,historyUndo:true,passage:true};
+      formatJob=job;
+      void sendWordCommand(job,"history",valid).then(ok=>{
+        if (formatJob===job) {
+          formatJob=null;
+          last=ok ? "Sent undo to Word" : "Use Word’s Ctrl+Z to undo";
+        }
+      });
+    })) {
+      heldShortcut = e.code;
+      e.preventDefault(); e.stopImmediatePropagation();
+      return;
+    }
+    if (!["Control", "Shift", "Alt", "Meta"].includes(e.key)) KeyJayaPassage.clear();
     followTyping(uprightGuard,root,e);
     if (uprightGuard && e.key!=="Shift") {
       const guard=uprightGuard;
@@ -1460,13 +1586,23 @@
     if (e.code === globalSettings.wordKey && e.key === "Control" && !otherCtrlHeld && !hasOtherMod(e)) {
       if (e.repeat) { pending = null; return; }
       wordCaret=caretDescription(root);
-      pending = {t:candidate(root,"word"),time:performance.now()}; gestureSeen = ctrlName()+" down";
+      const selection = KeyJayaPassage.shortcutSelection(root);
+      // Measure the physical tap. Word can spend longer than the tap limit
+      // laying out a selection before the queued release reaches this listener.
+      pending = {selection,t:selection || !editingRoot(e.target) ? null : candidate(root,"word"),time:e.timeStamp,
+        selectedCount:selection?.count ?? (document.getSelection().isCollapsed ? 0 : null)}; gestureSeen = ctrlName()+" down";
       return;
     }
     pending = null;
     if (!tapWord() && wordMatch(e) && !e.repeat) {
       wordCaret=caretDescription(root);
-      const target=candidate(root,"word");
+      const selection = KeyJayaPassage.shortcutSelection(root);
+      const current=KeyJayaPassage.beginReport(selection?.count ?? (document.getSelection().isCollapsed ? 0 : null),selection?.source);
+      if (selection) {
+        heldShortcut=e.code;e.preventDefault();e.stopImmediatePropagation();
+        void convertPassage(selection,current);return;
+      }
+      const target=editingRoot(e.target) && candidate(root,"word");
       if (target) {
         heldShortcut=e.code; e.preventDefault();e.stopImmediatePropagation();
         void convertWord(target);
@@ -1516,10 +1652,18 @@
     }
     if (e.code === otherCtrl()) otherCtrlHeld = false;
     const p = pending; pending = null;
-    if (e.code === globalSettings.wordKey && p) gestureSeen = ctrlName()+" tap";
-    if (!globalSettings.paused && e.code === globalSettings.wordKey && e.key === "Control" && p && !hasOtherMod(e) && !composing && !e.isComposing &&
-        performance.now()-p.time <= tapMs && p.t && editingRoot(e.target) === p.t.root) {
+    if (e.code === globalSettings.wordKey && p) {
       gestureSeen = ctrlName()+" tap";
+    }
+    if (!globalSettings.paused && e.code === globalSettings.wordKey && e.key === "Control" && p && !hasOtherMod(e) && !composing && !e.isComposing &&
+        e.timeStamp-p.time <= tapMs) {
+      gestureSeen = ctrlName()+" tap";
+      const current=KeyJayaPassage.beginReport(p.selectedCount,p.selection?.source);
+      if (!(p.selection || p.t) || (editingRoot(e.target) || KeyJayaPassage.clipboardOwner(e.target))!==(p.selection || p.t).root) {
+        if (p.selection) last="Selection moved";
+        return;
+      }
+      if (p.selection) {void convertPassage(p.selection,current);return;}
       const now = candidate(p.t.root,"word");
       if (same(p.t,now)) void convertWord(now);
       else if (now) last="Word moved the target during Ctrl";
@@ -1542,9 +1686,18 @@
   for (const event of ["input","beforeinput","wheel","touchstart","dragstart"]) window.addEventListener(event,()=>{invalidateRepair();lookup=null;pending=null;},true);
   window.addEventListener("pointerdown",cancel,true);
   window.addEventListener("blur",e=>{
-    const root=formatJob?.root || uprightGuard?.job.root;
+    if (KeyJayaPassage.preparingWordFocus(e)) return;
+    // An asynchronous rich paste may return focus from Word's clipboard
+    // surface to the editor after the selection job has already finished.
+    const scriptureRoot=formatJob?.scriptureSelection ? formatJob.root :
+      typeof undo?.anchor?.referenceItalic==="boolean" && undo.root;
+    const passageRoot=KeyJayaPassage.modelRoot();
+    const root=scriptureRoot || passageRoot || formatJob?.root || uprightGuard?.job.root;
     if (e.target!==window && root) {
-      queueMicrotask(()=>{if (!document.hasFocus() || editingRoot(root)!==root) cancel();});
+      queueMicrotask(()=>{
+        if (!document.hasFocus() || (editingRoot(root)!==root &&
+            !((scriptureRoot || passageRoot) && KeyJayaPassage.clipboardOwner(document.activeElement)===root))) cancel();
+      });
       return;
     }
     writerModifiers.clear();otherCtrlHeld=false;composing=false;cancel();
@@ -1562,19 +1715,22 @@
     // A recognized editable document, with a native text paragraph or Word run.
     // The native host additionally verifies compositor focus. Never claim a
     // toolbar, embedded app input proxy, or a selected unrelated outer frame.
-    const focus=document.activeElement, root=editingRoot(focus);
+    const focus=document.activeElement, root=editingRoot(focus) || KeyJayaPassage.clipboardOwner(focus);
     const sel=document.getSelection(), anchor=sel?.anchorNode;
     // Use the very same text position as candidate(). A paragraph element is
     // a valid DOM caret container but its parent is not the word's font run.
-    const selectedTarget=formatJob && formatJob.root===root && ((formatJob.continuation || formatJob.expansionUndo)
+    const selectedTarget=formatJob && !formatJob.historyUndo && formatJob.root===root && ((formatJob.scriptureSelection || formatJob.continuation || formatJob.expansionUndo)
       ? selectedSuffixLength(formatJob)>0 : selectedWord(formatJob)) && formattingWord(formatJob);
-    const node=root && (selectedTarget?.node || (sel?.isCollapsed ? rawCaret(root)?.node : anchor));
+    const node=root && (selectedTarget?.node || (sel?.isCollapsed ? rawCaret(root)?.node : KeyJayaPassage.firstText(root,sel)));
     const editableSpot=node && textSpot(root,node,true);
-    const detected=editableSpot && familyOf(editableSpot.run,node)?.mode || "unknown";
+    const projected=!editableSpot && root && KeyJayaPassage.projectedFontNode(root);
+    const projectedRun=projected?.parentElement?.closest(".TextRun,.Paragraph,p");
+    const detected=(editableSpot ? familyOf(editableSpot.run,node) :
+      projectedRun && familyOf(projectedRun,projected))?.mode || "unknown";
     const effective=effectiveMode()==="auto" ? detected : effectiveMode();
-    const wants=!!(root && !document.hidden && anchor && root.contains(anchor) &&
-      editableSpot &&
-      !parent(anchor)?.closest("[contenteditable=false],button,input,textarea,[role=toolbar]"));
+    const passageUndo=root && (KeyJayaPassage.modelRoot()===root || (formatJob?.historyUndo && formatJob.root===root));
+    const wants=!!(root && !document.hidden && (passageUndo || projected || selectedTarget || (editableSpot && anchor && root.contains(anchor) &&
+      !parent(anchor)?.closest("[contenteditable=false],button,input,textarea,[role=toolbar]"))));
     if (wants) watchTriggers();
     clearTimeout(leaseTimer); leaseTimer=0;
     const now=performance.now();
@@ -1619,7 +1775,8 @@
     if (msg?.type !== "keyjaya-diagnostics" || typeof msg.nonce !== "string") return;
     const selected = document.getSelection(), focus = document.activeElement;
     const root = parent(selected?.anchorNode)?.closest(selector) || document.querySelector(selector);
-    const caret = root && rawCaret(root), spot = caret && textSpot(root,caret.node);
+    const passage = KeyJayaPassage.selection(root);
+    const caret = passage ? {node:KeyJayaPassage.firstText(root,selected)} : root && rawCaret(root), spot = caret && textSpot(root,caret.node,!!passage || effectiveMode()!=="auto");
     const autoFont = spot && familyOf(spot.run,caret.node)?.mode;
     const ignored = !!(root?.editContext || focus?.editContext || root?.getAttribute("aria-readonly") === "true");
     const canEdit = !!(root?.isContentEditable && !ignored && spot && root.contains(focus));
@@ -1635,7 +1792,7 @@
       mode, globalMode:globalSettings.mode,effectiveMode:effectiveMode(),paused:globalSettings.paused,wordCaret,
       wordKey:globalSettings.wordKey,letterKey:globalSettings.letterKey,source:effectiveMode() === "auto" ? "auto" : "manual", host,
       editorial:receivedSettings ? (globalSettings.italics ? "on" : "off") : "pending",
-      handled:lastHandled,typingReport, editContext:!!(root?.editContext||focus?.editContext),
+      handled:lastHandled,typingReport,passageCheck:KeyJayaPassage.status(), editContext:!!(root?.editContext||focus?.editContext),
       font:autoFont ? (autoFont === "balaram" ? "Balaram legacy" : "Unicode") : "Unknown", gesture:gestureSeen, last}).catch(()=>{});
   });
 })();

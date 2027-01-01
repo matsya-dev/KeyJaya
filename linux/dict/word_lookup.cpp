@@ -1,5 +1,6 @@
 // One on-device lookup per invocation. No token or document data is logged.
 #include "dictionary.hpp"
+#include "passage_words.hpp"
 #include "scripture.hpp"
 #include "numbers.hpp"
 #include "triggers.hpp"
@@ -19,11 +20,11 @@
 namespace {
 using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
 constexpr std::string_view extensionOrigin = "chrome-extension://bbhieakoiaichiopembhhleabgmladdp/";
-constexpr uint32_t maxRequest = 1024;
+constexpr uint32_t maxRequest = 64*1024;
 
 // Chromium starts this same binary with the extension origin as argv[1].
 // Its protocol uses a native-endian length and one UTF-8 JSON object.
-std::optional<std::string> readMessage(bool &scripture) {
+std::optional<std::string> readMessage(bool &scripture, bool &styled, std::vector<std::string> &batch) {
     uint32_t size = 0;
     if (!std::cin.read(reinterpret_cast<char *>(&size), sizeof(size)) || size == 0 || size > maxRequest) return {};
     std::string data(size, '\0');
@@ -38,7 +39,35 @@ std::optional<std::string> readMessage(bool &scripture) {
         json_object_object_length(object.get()) != 1) return {};
     if (json_object_object_get_ex(object.get(), "watchTriggers", &field) &&
         json_object_is_type(field, json_type_boolean) && json_object_get_boolean(field)) return std::string{};
-    scripture = json_object_object_get_ex(object.get(), "reference", &field);
+    styled = json_object_object_get_ex(object.get(), "styledWords", &field);
+    if (styled || json_object_object_get_ex(object.get(), "words", &field)) {
+        if (!json_object_is_type(field, json_type_array)) return {};
+        const auto count = json_object_array_length(field);
+        if (count < 3 || count > 98) return {};
+        for (size_t i = 0; i < count; ++i) {
+            auto *entry = json_object_array_get_idx(field, i);
+            if (!json_object_is_type(entry, json_type_string)) return {};
+            std::string value(json_object_get_string(entry), json_object_get_string_len(entry));
+            if (value.empty() || value.size() > 384 || value.find('\0') != value.npos) return {};
+            if (i == 0 && value != "balaram" && value != "unicode" && value != "unknown") return {};
+            if (i == 1 && value != "balaram" && value != "unicode" && value != "plain") return {};
+            bool needLetter = true;
+            for (auto ch = value.c_str(); *ch; ch = g_utf8_next_char(ch)) {
+                auto letter = g_utf8_get_char(ch);
+                if (i >= 2 && !needLetter && (letter == '-' || letter == U'‑' || letter == U'–')) {
+                    needLetter = true;
+                    continue;
+                }
+                if (!g_unichar_isalnum(letter) && !g_unichar_ismark(letter)) return {};
+                needLetter = false;
+            }
+            if (needLetter) return {};
+            batch.push_back(std::move(value));
+        }
+        return std::string{};
+    }
+    styled = json_object_object_get_ex(object.get(), "styledReference", &field);
+    scripture = styled || json_object_object_get_ex(object.get(), "reference", &field);
     if ((!scripture && !json_object_object_get_ex(object.get(), "token", &field)) ||
         !json_object_is_type(field, json_type_string)) return {};
     std::string token(json_object_get_string(field), json_object_get_string_len(field));
@@ -145,10 +174,11 @@ int main(int argc, char **argv) {
     const bool trigger = setting || (argc == 2 && std::string_view(argv[1]) == "--personal-trigger");
     if (argc != 1 && !native && !trigger) return 2;
     try {
-        bool scripture = false;
-        auto token = native ? readMessage(scripture) : readLine(trigger);
+        bool scripture = false, styled = false;
+        std::vector<std::string> batch;
+        auto token = native ? readMessage(scripture, styled, batch) : readLine(trigger);
         if (!token) return 2;
-        if (native && token->empty()) return watchTriggers();
+        if (native && token->empty() && batch.empty()) return watchTriggers();
         if (trigger) {
             keyjaya::PersonalTriggers personal;
             personal.refresh();
@@ -167,10 +197,68 @@ int main(int argc, char **argv) {
         const auto data = !ec && self.parent_path().filename() == "keyjaya"
             ? bundled : std::filesystem::path(KEYJAYA_INSTALLED_DATA);
         const keyjaya::Dictionary dictionary(data);
+        if (!batch.empty()) {
+            auto mode = [](const std::string &value) {
+                if (value == "balaram") return keyjaya::PassageMode::Legacy;
+                if (value == "plain") return keyjaya::PassageMode::Plain;
+                if (value == "unknown") return keyjaya::PassageMode::Auto;
+                return keyjaya::PassageMode::Unicode;
+            };
+            keyjaya::PersonalTriggers personal;
+            personal.refresh();
+            Json result(json_object_new_array(), json_object_put);
+            const auto source = mode(batch[0]), destination = mode(batch[1]);
+            for (size_t i = 2; i < batch.size(); ++i) {
+                const auto &token = batch[i];
+                auto convert = [&](keyjaya::PassageMode to) {
+                    return keyjaya::passageWords(token, true, true, source, to, dictionary, personal.entries());
+                };
+                const auto text = convert(destination);
+                auto *value = json_object_new_string_len(text.data(), text.size());
+                if (styled) {
+                    const auto setting = personal.entries().find(token);
+                    const bool trigger = setting == personal.entries().end() ? !dictionary.abbreviation(token).empty()
+                                                                            : !setting->second.empty();
+                    // Use the same input spelling as a single Ctrl tap. Already-encoded
+                    // text needs decoding in its source font before the editorial lookup.
+                    std::string spelling = token;
+                    if (!g_str_is_ascii(token.c_str()))
+                        spelling = destination == keyjaya::PassageMode::Unicode ? text : convert(keyjaya::PassageMode::Unicode);
+                    for (const std::string_view dash : {"‑", "–"}) {
+                        for (size_t p = 0; (p = spelling.find(dash, p)) != spelling.npos; ++p)
+                            spelling.replace(p, dash.size(), "-");
+                    }
+                    auto *pair = json_object_new_array();
+                    json_object_array_add(pair, value);
+                    json_object_array_add(pair, json_object_new_boolean(!trigger && dictionary.italicWord(spelling)));
+                    value = pair;
+                }
+                json_object_array_add(result.get(), value);
+            }
+            return writeMessage(result.get()) ? 0 : 1;
+        }
         if (scripture) {
-            const auto passage = dictionary.scripture(*token);
+            std::vector<keyjaya::ItalicRange> italics;
+            const auto passage = dictionary.scripture(*token, styled ? &italics : nullptr);
             Json response(json_object_new_object(), json_object_put);
-            json_object_object_add(response.get(), "passage", json_object_new_string_len(passage.data(), passage.size()));
+            if (styled) {
+                auto *runs = json_object_new_array();
+                auto append = [&](size_t begin, size_t end, bool italic) {
+                    if (begin == end) return;
+                    auto *run = json_object_new_array();
+                    json_object_array_add(run, json_object_new_string_len(passage.data() + begin, end - begin));
+                    json_object_array_add(run, json_object_new_boolean(italic));
+                    json_object_array_add(runs, run);
+                };
+                size_t start = 0;
+                for (const auto &range : italics) {
+                    append(start, range.begin, false);
+                    append(range.begin, range.end, true);
+                    start = range.end;
+                }
+                append(start, passage.size(), false);
+                json_object_object_add(response.get(), "runs", runs);
+            } else json_object_object_add(response.get(), "passage", json_object_new_string_len(passage.data(), passage.size()));
             return writeMessage(response.get()) ? 0 : 1;
         }
         const auto words = dictionary.candidates(*token);

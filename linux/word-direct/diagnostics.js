@@ -46,7 +46,8 @@
     }
     return;
   }
-  const inspect = location.hash === "#inspect";
+  const undoInspect=location.hash==="#undo";
+  const inspect = location.hash === "#inspect" || undoInspect;
   const report = document.getElementById("report"), refresh = document.getElementById("refresh");
   const prefix = "KeyJaya inspect | ";
   const modes = new Map([["auto","Auto"],["balaram","Legacy"],["unicode","Unicode"],["plain","No diacritics"]]);
@@ -57,13 +58,17 @@
   const results = new Map([["Converted","converted"],["Italicized","italicized"],["Word confirmed italics","word-confirmed-italics"],
     ["Word did not accept italics","italics-rejected"],["Word did not confirm the styled edit","italics-unconfirmed"],
     ["Restored original formatting","style-restored"],["Restored original text","restored"],
+    ["Sent undo to Word","undo-sent"],["Use Word’s Ctrl+Z to undo","undo-unavailable"],
     ["No conversion attempted","idle"],["Word did not confirm the final caret","unconfirmed-caret"],
     ["Word did not accept the edit","rejected"],["No unambiguous document font","ambiguous-font"],
     ...["Paused","Waiting for tab setting","No unambiguous collapsed caret","Caret outside supported Word text",
        "No short trigger at caret","No word at caret","Token crosses a formatting run","No letter before caret",
        "No matching short trigger","No matching word","Dictionary unavailable",
+       "Converting selected passage","Passage converted","Sent passage to Word","Word kept the converted passage","Word did not keep the full passage","Word did not confirm the highlighted range","Word did not confirm the passage edit","Unsupported passage selection","Selected passage changed",
+       "Selection moved","Selection already matches","Passage dictionary unavailable","Word declined the edit",
        "No matching letter cycle","Target changed before insertion","Word changed the replacement selection",
        "Word moved the target during Ctrl","Word did not confirm the converted word","Word did not select the converted word",
+       "Word did not select the scripture text",
        "Word did not confirm its italic command","Word did not restore the typing style","Word retained mixed formatting"].map(message=>[message,message.toLowerCase().replaceAll(" ","-")])]);
   const focusKinds = new Set(["EditContext","contenteditable","form input","canvas","child frame","other"]);
   const caretKinds = new Set(["outside editor","selection","paragraph marker","hidden or read-only",
@@ -75,26 +80,82 @@
   const safeValue = (map,value,fallback) => map.has(value) ? value : fallback;
   let scan, target=null, selected=null, revision=0, loading=false, failure=false;
 
+  const passageSources=new Map([["page","Word’s highlighted page text"],["clipboard","Word’s selection view"],
+    ["editor","highlighted text in the editing area"]]);
+  const checkPhases=new Set(["not-checked","watching","redrawn","no-redraw","interrupted","unavailable","no-text-changes"]);
+  function safePassage(value) {
+    if (!value || !checkPhases.has(value.phase)) return null;
+    const {selected,changed,initial,matched,original,phase}=value;
+    const count=n=>Number.isSafeInteger(n) && n>=0;
+    if ((selected!==null && !count(selected)) || !count(changed) ||
+        ![initial,matched,original].every(n=>n===null || count(n) && n<=changed) ||
+        (matched!==null && original!==null && matched+original>changed)) return null;
+    const result={selected,changed,initial,matched,original,phase};
+    if (["missing-anchor","paste-unacknowledged","armed","focus-or-input-change","intervening-gesture","intervening-input","different-passage","native-undo"].includes(value.undoState)) result.undoState=value.undoState;
+    if (passageSources.has(value.source)) result.source=value.source;
+    const {pageCount,pageMatched}=value;
+    if (count(pageCount) && pageCount>0 && pageCount<=changed &&
+        (pageMatched===null || (count(pageMatched) && pageMatched<=pageCount))) {
+      result.pageCount=pageCount;result.pageMatched=pageMatched;
+    }
+    return result;
+  }
+  function describePassage(c) {
+    if (!c) return "";
+    const selected=c.selected===null ? "Selection size unavailable." :
+      `KeyJaya saw ${c.selected} selected paragraph${c.selected===1 ? "" : "s"}${c.source ? " from "+passageSources.get(c.source) : ""}.`;
+    if (c.phase==="not-checked") return selected;
+    if (c.phase==="no-text-changes") return selected+" No paragraph needed a text change.";
+    const observed=n=>n===null ? "could not locate the passage" : `${n} of ${c.changed} matched the expected text`;
+    const start=selected+" Immediately after insertion, "+observed(c.initial)+".";
+    if (c.phase==="watching") return start+" Checking for an editor redraw…";
+    if (c.phase==="interrupted") return start+" Another edit interrupted the check.";
+    if (c.phase==="unavailable") return selected+" The edited paragraphs could not be identified.";
+    const redraw=c.phase==="redrawn" ? "After the editor redrew, " : "No text redraw was observed. At the final check, ";
+    return start+" "+redraw+observed(c.matched)+"."+
+      (c.original ? ` ${c.original} showed the original text.` : "")+
+      (c.pageCount ? c.pageMatched===null ? " Word’s separate page view could no longer be located." :
+        ` Word’s separate page view matched in ${c.pageMatched} of ${c.pageCount} paragraphs.` : "");
+  }
+  function passageTitle(c) {
+    if (!c) return [];
+    const value=n=>n===null ? "unknown" : n;
+    return [...(undoInspect && c.undoState ? ["undo-"+c.undoState] : []),...(c.source ? [c.source+"-selection"] : []),`selected-${value(c.selected)}`,`changed-${c.changed}`,`immediate-${value(c.initial)}`,
+            `${c.phase}-${value(c.matched)}`,`original-${value(c.original)}`,
+            ...(c.pageCount ? [`page-${value(c.pageMatched)}-of-${c.pageCount}`] : [])];
+  }
   function safe(s) {
     // Only our own content script can respond. Still reduce every field to a
     // flag or known literal before any of it reaches the page or window title.
+    const passageCheck=safePassage(s.passageCheck);
+    let last=safeValue(results,s.last,"No conversion attempted"), handled=s.handled===true;
+    if ((last==="Sent passage to Word" || last==="Word declined the edit") &&
+        ["redrawn","no-redraw"].includes(passageCheck?.phase) && passageCheck.pageCount &&
+        passageCheck.pageMatched!==null) {
+      if (passageCheck.pageMatched===passageCheck.changed) {
+        last="Word kept the converted passage";handled=true;
+      } else if (last==="Sent passage to Word" && passageCheck.pageMatched<passageCheck.pageCount) {
+        last="Word did not keep the full passage";handled=false;
+      }
+    }
     return {
+      passageCheck,
       found:s.found===true, editable:s.editable===true, runs:s.runs===true,
       inEditor:s.inEditor===true, markedRun:s.markedRun===true, editContext:s.editContext===true,
-      canEdit:s.canEdit===true, handled:s.handled===true, mode:safeValue(modes,s.mode,"auto"),
+      canEdit:s.canEdit===true, handled, mode:safeValue(modes,s.mode,"auto"),
       editorial:["on","off"].includes(s.editorial) ? s.editorial : "pending",
       wordCaret:caretKinds.has(s.wordCaret) ? s.wordCaret : "",
       typingReport:typingReports.has(s.typingReport) ? s.typingReport : "",
       paused:s.paused===true,globalMode:safeValue(modes,s.globalMode,"auto"),
       focusKind:focusKinds.has(s.focusKind) ? s.focusKind : "other",
       font:safeValue(fonts,s.font,"Unknown"), gesture:safeValue(keys,s.gesture,"None"),
-      last:safeValue(results,s.last,"No conversion attempted")
+      last
     };
   }
   function score(s) {
     // Favor the frame which received the gesture over unfocused document
     // previews. Container frames often answer first with no active editor.
-    return Number(s.found)*256 + Number(s.inEditor)*128 + Number(s.gesture!=="None")*64 +
+    return Number(s.passageCheck?.selected>0) + Number(s.found)*256 + Number(s.inEditor)*128 + Number(s.gesture!=="None")*64 +
            Number(s.markedRun)*32 + Number(s.editContext)*16 + Number(s.editable && s.runs)*8 +
            Number(s.focusKind!=="other" && s.focusKind!=="child frame")*4;
   }
@@ -106,7 +167,8 @@
       "Word italics: " + s.editorial + ". Focused control: " + s.focusKind + ". " + (s.editContext ? "EditContext is active. " : "") +
       (s.paused ? "KeyJaya is paused from the tray. " : "")+(s.globalMode !== "auto" ? "Tray override "+modes.get(s.globalMode)+" takes precedence. " : "") + "Detected font encoding: " + s.font + ". Selected mode: "+modes.get(s.mode)+". Last key: " + s.gesture +
       ". KeyJaya handled the last key: "+(s.handled ? "yes" : "no")+". "+s.last+"."+
-      (s.wordCaret ? " Caret at word shortcut: "+s.wordCaret+"." : "");
+      (s.wordCaret ? " Caret at word shortcut: "+s.wordCaret+"." : "")+
+      (s.passageCheck ? "\n"+describePassage(s.passageCheck) : "");
   }
   async function sendMode(type,mode) {
     const tabId=target, ticket=++revision;
@@ -164,7 +226,7 @@
       for (const s of frames.values()) {
         kinds.add(s.focusKind);
         if (s.gesture!=="None") keysSeen.add(s.gesture);
-        if (s.found && (!best || score(s)>score(best))) best=s;
+        if ((s.found || s.passageCheck?.selected>0) && (!best || score(s)>score(best))) best=s;
       }
       if (best) editorTabs.push(best);
     }
@@ -186,7 +248,7 @@
       title([s.editContext ? "editcontext" : supported(s) ? "editable" : "unsupported",
         s.focusKind.toLowerCase().replace(" ","-"), s.markedRun ? "run" : s.canEdit ? "paragraph" : s.inEditor ? "outside-run" : "no-caret",
         "mode-"+s.mode,fonts.get(s.font),keys.get(s.gesture),s.handled ? "handled" : "unhandled",results.get(s.last),
-        ...(s.typingReport ? [s.typingReport] : [])].join(" | "));
+        ...(s.typingReport ? [s.typingReport] : []),...passageTitle(s.passageCheck)].join(" | "));
     } else {
       const groups=new Map();
       for (const s of editorTabs) {
@@ -202,14 +264,20 @@
         s.nonce!==scan.nonce || !scan.ids.has(sender.tab?.id) || !Number.isInteger(sender.frameId)) return;
     const id=sender.tab.id;
     if (!scan.groups.has(id)) scan.groups.set(id,new Map());
-    scan.groups.get(id).set(sender.frameId,safe(s));
+    const status=safe(s);
+    scan.groups.get(id).set(sender.frameId,status);
+    if (status.passageCheck?.phase==="watching" && !scan.rechecks.has(id)) {
+      const current=scan;
+      current.rechecks.add(id);
+      setTimeout(()=>{if (scan===current) requestStatus(current,id);},3200);
+    }
     render(false);
   });
   function requestStatus(current,id) {
     chrome.tabs.sendMessage(id,{type:"keyjaya-diagnostics",nonce:current.nonce}).catch(()=>{});
   }
   async function check() {
-    const current = {nonce:crypto.randomUUID(),ids:new Set(),groups:new Map(),settled:false};
+    const current = {nonce:crypto.randomUUID(),ids:new Set(),groups:new Map(),rechecks:new Set(),settled:false};
     scan=current;
     render(true);
     try {

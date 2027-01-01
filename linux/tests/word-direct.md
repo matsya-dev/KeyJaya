@@ -6,6 +6,8 @@ The test starts a private Sway desktop, D-Bus session, Fcitx instance and Chromi
 
 The dictionary tests type ordinary words in a private Word-format editor. They place the caret inside `raja` and tap Ctrl repeatedly to check `rāja → rājā → raja` (stored as `räja → räjä → raja` in ScaGoudy). They also check `mandala`, capitalization, immediate Backspace, subsequent typing before punctuation, protected words, and copying selected text with Ctrl+C. The native messaging lookup uses the compiled KeyJaya dictionary helper and the distributed tables.
 
+The selected-passage regression can be run separately with `ctest --test-dir build -R passages --output-on-failure`. It drives both encodings in GTK, Qt and the local Chromium Word fixture. In the Word fixture it checks stored characters, ScaGoudy and Aptos font runs, italics, caret position, undo, and a saved-model reload. The long-selection cases use the four-paragraph sample, 64 paragraphs with alternating fonts, and one long paragraph containing both fonts. They exercise delayed key delivery and proofing redraws during dictionary lookup.
+
 ## Live Word acceptance
 
 In a disposable Word document, set an editable paragraph to the legacy ScaGoudy font. Type uppercase K, release Shift and tap Left Ctrl. Type an exclamation mark and a space. Type s, press backtick once, then type another exclamation mark. The expected display is **Kṛṣṇa! ṣ!**. Wait for Word to finish saving, reload the document and confirm that both conversions and punctuation survived. In ScaGoudy the underlying text is `Kåñëa! ñ!`. In a Unicode paragraph, the stored text is `Kṛṣṇa! ṣ!`. Avoid relying solely on how the glyphs look.

@@ -66,7 +66,7 @@ def install(stack, root, extension, source, package, send_keys):
     def shortcut(command):
         for mods,key,keys in [('CTRL SHIFT','Left',(29,42,105)),('SHIFT','Left',(42,105)),
                               ('CTRL SHIFT','Up',(29,42,103)),('SHIFT','Right',(42,106)),
-                              ('CTRL','i',(29,23)),('','Right',(106,)),('','BackSpace',(14,))]:
+                              ('CTRL','z',(29,44)),('CTRL','i',(29,23)),('','Right',(106,)),('','BackSpace',(14,))]:
             expected=f'/dispatch hl.dsp.send_shortcut({{mods="{mods}",key="{key}",window="address:0x1234"}})'
             if command==expected.encode():
                 threading.Thread(target=send_keys,args=(keys,),daemon=True).start()

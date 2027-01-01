@@ -1,23 +1,23 @@
 # bin/package supplies the local source archive and its SHA-256 in startdir.
 pkgname=fcitx5-keyjaya
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 pkgdesc='KeyJaya Sanskrit word conversion, short triggers and scripture references for Fcitx 5'
 arch=('x86_64')
 url='https://github.com/matsya-dev/KeyJaya'
 license=('MIT' 'BSD-3-Clause' 'GPL-2.0-or-later' 'LicenseRef-LGPLLR' 'LicenseRef-KeyJaya-Data')
-depends=('fcitx5>=5.1' 'gcc-libs' 'glib2' 'glibc' 'wayland' 'json-c' 'qt6-base' 'qt6-svg' 'layer-shell-qt>=6.6')
-makedepends=('python' 'cmake' 'ninja' 'pkgconf' 'fcitx5-qt>=5.1.17' 'qt6-base' 'qt6-wayland'
+depends=('bash' 'readline' 'fcitx5>=5.1' 'gcc-libs' 'glib2' 'glibc' 'wayland' 'json-c' 'qt6-base' 'qt6-svg' 'layer-shell-qt>=6.6' 'python')
+makedepends=('cmake' 'ninja' 'pkgconf' 'gtk4' 'fcitx5-qt>=5.1.17' 'qt6-base' 'qt6-wayland'
              'libxcb' 'libxkbcommon' 'wayland-protocols')
 optdepends=('chromium: direct font-aware typing in Word for the web'
+            'tmux: direct editing in the Codex CLI prompt in Foot and Ghostty'
             'fcitx5-gtk: Fcitx integration for GTK applications'
             'fcitx5-qt>=5.1.17: Fcitx integration and D-Bus library for Qt applications'
             'qt6-wayland: Qt editor input module on Wayland'
-            'python: per-user editor setup and local Word server'
             'nss: local Word add-in HTTPS certificate for Chromium'
             'openssl: generate the user-only Word certificate'
             'nodejs: detect the font of a Word web clipboard selection'
-            'hyprland: Word selection shortcuts on Omarchy'
+            'hyprland: encoding and Word selection shortcuts on Omarchy'
             'libnotify: display Word selection shortcut results'
             'systemd: run the optional Word server as a user service')
 options=('!debug')
@@ -40,9 +40,10 @@ package() {
     install -Dm755 "$source/packaging/keyjaya-word-focus-host" "$pkgdir/usr/lib/keyjaya/keyjaya-word-focus-host"
     install -Dm644 "$source/packaging/org.keyjaya.word_focus.json" "$pkgdir/etc/chromium/native-messaging-hosts/org.keyjaya.word_focus.json"
     install -Dm644 "$source/packaging/org.keyjaya.word_lookup.json" "$pkgdir/etc/chromium/native-messaging-hosts/org.keyjaya.word_lookup.json"
-    for tool in keyjaya-setup-word-direct keyjaya-setup-plain keyjaya-setup-word keyjaya-word-server keyjaya-setup-word-keys keyjaya-word-selection; do
+    for tool in keyjaya-setup-word-direct keyjaya-setup-plain keyjaya-setup-word keyjaya-word-server keyjaya-word-selection; do
         install -Dm755 "$source/packaging/$tool" "$pkgdir/usr/bin/$tool"
     done
+    ln -s keyjaya-setup-shortcuts "$pkgdir/usr/bin/keyjaya-setup-word-keys"
     install -Dm644 "$source/packaging/keyjaya-word-server.service" "$pkgdir/usr/lib/systemd/user/keyjaya-word-server.service"
     install -Dm644 "$source/docs/word-direct-install.md" "$docs/word-direct-install.md"
     for file in manifest.xml shortcuts.json encoding-data.js encoding.js word.js taskpane.js taskpane.css taskpane.html icon16.png icon32.png icon80.png; do
@@ -58,6 +59,9 @@ package() {
     install -Dm644 "$source/packaging/qt-source-CMakeLists.txt" "$docs/qt-source/CMakeLists.txt"
     install -Dm644 "$source/addon/qtselectionprotocol.hpp" "$docs/qt-source/addon/qtselectionprotocol.hpp"
     install -m644 "$source/addon/controls.hpp" "$source/addon/shortcut.hpp" "$docs/qt-source/addon/"
+    install -Dm644 -t "$docs/qt-source/dict" "$source"/dict/{CMakeLists.txt,*.cpp,*.hpp,*.inc,SHORT-TRIGGERS.md}
+    cp -R "$source/dict/triggers" "$docs/qt-source/dict/triggers"
+    install -Dm644 -t "$docs/qt-source/word-addin" "$source/word-addin/encoding-fonts.tsv"
     cp -R "$source/qt" "$docs/qt-source/qt"
     sed 's,(../dict/SHORT-TRIGGERS.md),(dict/SHORT-TRIGGERS.md),g' "$source/packaging/QUICKSTART.md" > "$docs/QUICKSTART.md"
     # Keep the usage and compatibility sections. The final developer section

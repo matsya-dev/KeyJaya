@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,6 +15,8 @@
 namespace keyjaya::scripture_detail {
 
 enum class Kind { Verse, Translation, Both };
+enum class Part { Verse, Translation, Citation };
+using OnPart = std::function<void(Part, size_t, const std::string &)>;
 
 struct Reference {
     std::string book;
@@ -167,10 +170,10 @@ std::string readPart(const std::string &book, const std::string &number,
 // verse or translation is absent. Hold one translation back so consecutive
 // verses with the same translation can share it, as in upstream Core.Scripture.
 template <typename GetPart>
-std::string render(const Reference &ref, const GetPart &getPart) {
+std::string render(const Reference &ref, const GetPart &getPart, const OnPart &onPart = {}) {
     std::string result, pendingTranslation;
     size_t units = 0;
-    const auto append = [&](const std::string &part) {
+    const auto append = [&](const std::string &part, Part kind) {
         const size_t gap = result.empty() ? 0 : 2;
         // Core limits the combined passage to 200,000 UTF-16 code units.
         // readPart has already validated UTF-8. Each scalar uses one unit,
@@ -180,6 +183,7 @@ std::string render(const Reference &ref, const GetPart &getPart) {
             units += ((c & 0xc0) != 0x80) + (c >= 0xf0);
         if (units > 200000) return false;
         if (gap) result += "\n\n";
+        if (onPart) onPart(kind, result.size(), part);
         result += part;
         return true;
     };
@@ -188,24 +192,24 @@ std::string render(const Reference &ref, const GetPart &getPart) {
             auto translation = getPart(number, true);
             if (translation.empty()) return {};
             if (!pendingTranslation.empty() && translation != pendingTranslation &&
-                !append(pendingTranslation)) return {};
+                !append(pendingTranslation, Part::Translation)) return {};
             pendingTranslation = std::move(translation);
         }
         if (ref.kind != Kind::Translation) {
             const auto verse = getPart(number, false);
-            if (verse.empty() || !append(verse)) return {};
+            if (verse.empty() || !append(verse, Part::Verse)) return {};
         }
     }
-    if (!pendingTranslation.empty() && !append(pendingTranslation)) return {};
-    if (!ref.citation.empty() && !append(ref.citation)) return {};
+    if (!pendingTranslation.empty() && !append(pendingTranslation, Part::Translation)) return {};
+    if (!ref.citation.empty() && !append(ref.citation, Part::Citation)) return {};
     return result;
 }
 
 template <typename GetRecord>
-std::string read(const Reference &ref, const GetRecord &get) {
+std::string read(const Reference &ref, const GetRecord &get, const OnPart &onPart = {}) {
     return render(ref, [&](const std::string &number, bool translation) {
         return readPart(ref.book, number, translation, get);
-    });
+    }, onPart);
 }
 
 } // namespace keyjaya::scripture_detail

@@ -12,10 +12,10 @@
 #include <utility>
 
 namespace keyjaya {
+namespace bash { bool route(char action, bool ghostty); }
 
-// A terminal's PTY belongs to the running program. The compositor can insert a
-// preedit here, but it cannot promise a writable range in Bash or a TUI. Keep
-// only deliberately composed text and send one insertion when the user accepts.
+// Bash can edit its own Readline buffer. Other terminal applications can use
+// the explicit draft, which owns its text until the user accepts it.
 class TerminalCompose {
     using Clock = std::chrono::steady_clock;
     using IC = fcitx::InputContext;
@@ -38,9 +38,23 @@ class TerminalCompose {
     };
     std::optional<fcitx::ICUUID> context_;
     std::optional<Draft> draft_;
+    std::optional<Clock::time_point> promptCtrl_;
+    std::optional<fcitx::ICUUID> otherCtrlDown_;
+    std::optional<fcitx::ICUUID> editedPrompt_;
     // Swallow the releases and repeats of keys we consumed, including the
     // finishing Return. Passing a second Return could run a shell command.
     std::set<uint32_t> swallowed_;
+
+    bool editPrompt(const IC &ic, char action) {
+        const bool continuing = editedPrompt_ == ic.uuid();
+        if (action == 'U' && !continuing) return false;
+        // Lowercase starts a fresh cycle after a focus or settings change.
+        const char request = (continuing || action == 'U') ? action : (action == 'W' ? 'w' : 'l');
+        const bool applied = bash::route(request, !ic.capabilityFlags().test(fcitx::CapabilityFlag::Terminal));
+        if (applied && action != 'U') editedPrompt_ = ic.uuid();
+        else editedPrompt_.reset();
+        return applied;
+    }
 
     static bool eligible(IC &ic) {
         using Flag = fcitx::CapabilityFlag;
@@ -86,15 +100,8 @@ class TerminalCompose {
             const auto token = tokenAtCaret(s, asciiAlnum);
             const auto ref = scriptureAt(s, cursor);
             if (!token || (ref && *ref != *token)) return false;
-            auto expansion = shortExpansion(token->text, mode, personal, dictionary);
-            if (ref && expansion.empty()) return false;
-            bool isWord = expansion.empty();
-            auto choices = isWord ? dictionary.candidates(token->text, mode != OutputMode::Plain) :
-                                               std::vector<std::string>{std::move(expansion)};
+            auto choices = terminalChoices(token->text, dictionary, personal, mode, !ref);
             if (choices.empty()) return false;
-            if (isWord && mode == OutputMode::Balaram)
-                for (auto &choice:choices) choice=toBalaram(choice);
-            if (isWord) choices.push_back(token->text);
             d.change = Change{d.text.size() - token->text.size(), token->text, std::move(choices)};
         }
         auto &ch = *d.change;
@@ -110,7 +117,10 @@ class TerminalCompose {
 
 public:
     void reset(IC &ic, bool notify) {
+        if (otherCtrlDown_ == ic.uuid()) otherCtrlDown_.reset();
+        if (editedPrompt_ == ic.uuid()) editedPrompt_.reset();
         if (context_ != ic.uuid()) return;
+        promptCtrl_.reset();
         bool wasComposing = draft_.has_value();
         draft_.reset();
         swallowed_.clear();
@@ -145,10 +155,56 @@ public:
                                 states.test(KF::Ctrl) && states.test(KF::Shift) &&
                                 !states.testAny(meta);
         if (!draft_) {
+            const auto tap = std::exchange(promptCtrl_, {});
+            // Ghostty's GTK input context can report a normal field with an
+            // empty program name. Only its focused, registered window can
+            // acknowledge the edit on the separate Ghostty socket.
+            const bool gtkPrompt = ic.hasFocus() && ic.frontendName() == "dbus" &&
+                (ic.program().empty() || ic.program() == "ghostty" || ic.program() == "com.mitchellh.ghostty" ||
+                 ic.program() == "org.omarchy.codex") &&
+                !ic.surroundingText().isValid() &&
+                !ic.capabilityFlags().testAny(fcitx::CapabilityFlags{
+                    fcitx::CapabilityFlag::Terminal, fcitx::CapabilityFlag::PasswordOrSensitive, fcitx::CapabilityFlag::Disable});
+            if ((eligible(ic) || gtkPrompt) && ic.inputPanel().clientPreedit().empty() && ic.inputPanel().preedit().empty()) {
+                const auto binding = shortcutFor(key);
+                if (sym == ctl.otherCtrl()) {
+                    if (event.isRelease()) otherCtrlDown_.reset();
+                    else otherCtrlDown_ = ic.uuid();
+                }
+                if (ctrlTap(ctl.wordKey) && binding == ctl.wordKey) {
+                    if (otherCtrlDown_ == ic.uuid()) return false;
+                    if (!event.isRelease() && !tap && !states.test(KF::Repeat) && swallowed_.empty()) {
+                        context_ = ic.uuid();
+                        promptCtrl_ = Clock::now();
+                    } else if (event.isRelease() && context_ == ic.uuid() && tap &&
+                               Clock::now() - *tap <= std::chrono::milliseconds(500)) {
+                        editPrompt(ic, 'W');
+                    }
+                    return false;
+                }
+                if (!event.isRelease() && !states.test(KF::Repeat)) {
+                    char action = 0;
+                    if (binding == ctl.wordKey) action = 'W';
+                    else if (binding == ctl.letterKey && ctl.mode != OutputMode::Plain) action = 'L';
+                    else if (binding == "Backspace") action = 'U';
+                    if (action && editPrompt(ic, action)) {
+                        context_ = ic.uuid();
+                        return consume();
+                    }
+                }
+                // The terminal may still be drawing the last key when the next
+                // gesture arrives. End the cycle as soon as ordinary input leaves
+                // Fcitx. Function keys may be consumed by Foot itself.
+                if (!event.isRelease() && !key.isModifier() &&
+                    !(sym >= FcitxKey_F1 && sym <= FcitxKey_F35)) {
+                    editedPrompt_.reset();
+                }
+            }
             if (event.isRelease() || states.test(KF::Repeat) || !activation || !eligible(ic) ||
                 !ic.inputPanel().clientPreedit().empty() || !ic.inputPanel().preedit().empty()) return false;
             if (context_ != ic.uuid()) swallowed_.clear();
             context_ = ic.uuid();
+            editedPrompt_.reset();
             draft_.emplace();
             display(ic);
             return consume();

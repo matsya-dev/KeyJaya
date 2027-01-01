@@ -1,4 +1,4 @@
-"""Check the packaged icon in the stock Omarchy drawer on a private Sway output."""
+"""Exercise the Omarchy drawer icon and themed menu on a private Sway output."""
 import json
 import importlib.util
 from pathlib import Path
@@ -77,3 +77,72 @@ def check_drawer(binary, env, tmp, socket):
                         proc.kill()
                         proc.wait()
     print("PASS smooth light and dark icons in the stock Omarchy drawer at 160% scale", flush=True)
+    check_menu_theme(binary, env, config, home, shell)
+
+
+def check_menu_theme(binary, env, config, home, shell):
+    # Apply the same integration to a private copy of the host's drawer.
+    here = Path(__file__).resolve().parent
+    stock = shell / "plugins/bar/widgets"
+    drawer = home / "drawer"
+    drawer.mkdir()
+    for file in [stock / "Tray.qml", stock / "TrayModel.js", here / "omarchy/KeyJayaMenuRow.qml"]:
+        shutil.copy(file, drawer)
+    subprocess.run(["patch", "--fuzz=0", "-p1", "-i", here / "omarchy/tray-menu.patch"],
+                   cwd=drawer, check=True, stdout=subprocess.DEVNULL)
+    env = dict(env, KEYJAYA_DRAWER=env.get("KEYJAYA_TEST_DRAWER", (drawer / "Tray.qml").as_uri()))
+    shutil.copy(here / "test_menu_theme.qml", config / "shell.qml")
+
+    with (home / "menu.log").open("w") as log:
+        host = subprocess.Popen(["qs", "-p", config, "--no-color"], env=env, stdout=log, stderr=log)
+        tray = subprocess.Popen([binary, "--autostart"], env=env)
+
+        def call(method, *args):
+            result = subprocess.run(["qs", "ipc", "-p", config, "call", "test", method, *args],
+                                    env=env, capture_output=True, text=True, timeout=3)
+            return result.stdout.strip() if result.returncode == 0 else None
+
+        def wait_for(method, expected, *args):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                value = call(method, *args)
+                if value == expected:
+                    return
+                time.sleep(.08)
+            raise AssertionError(f"{method}{args}: expected {expected!r}, got {value!r}\n"
+                                 + (home / "menu.log").read_text()[-4000:])
+
+        themes = [
+            ("#182532", "#e0edf8", "#ffac64", "#36b999", 2),
+            ("#f5e5cb", "#241c32", "#901f88", "#185395", 4),
+        ]
+        try:
+            wait_for("open", "true")
+            wait_for("status", "Auto")
+            for bg, fg, accent, border, width in themes:
+                call("theme", bg, fg, accent, border, str(width))
+                wait_for("headerLogo", fg)
+            wait_for("activate", "true", "Encoding")
+            wait_for("selected", "Auto")
+            # Check the actual open popup, its label, checkmark and selected row while
+            # the shell replaces the palette, border, typography and spacing in place.
+            for bg, fg, accent, border, width in themes:
+                call("theme", bg, fg, accent, border, str(width))
+                colors = [bg, fg, accent, border, width, accent, width + 12, width + 8]
+                wait_for("appearance", json.dumps(colors, separators=(",", ":")))
+                wait_for("selected", "Auto")
+            wait_for("activate", "true", "Encoding")  # submenu header takes us back
+            wait_for("status", "Auto")
+            wait_for("activate", "true", "Encoding")
+            wait_for("activate", "true", "Unicode")
+            wait_for("open", "true")
+            wait_for("status", "Unicode")
+        finally:
+            for proc in (tray, host):
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+    print("PASS open drawer follows light and dark themes, preserves the checked mode and dispatches actions", flush=True)

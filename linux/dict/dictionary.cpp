@@ -145,11 +145,16 @@ std::string morphologyKey(View v) {
     return key;
 }
 
-// The conversion store already names the book corpus's most frequent spelling.
-// Individual editorial choices can promote another *existing* spelling to the
-// front without disturbing the relative order of the remaining alternatives.
+// Editorial first choices apply to both passage spelling and word cycles.
 View editorialFirst(View key) {
-    return key == "raja" ? View("rāja") : View{};
+    static const std::unordered_map<View, View> first = {
+        {"bhagavatam", "bhāgavatam"}, {"das", "dās"}, {"gita", "gītā"},
+        {"gurukula", "gurukula"}, {"hiranyakasipu", "hiraṇyakaśipu"}, {"maya", "māyā"},
+        {"prasadam", "prasādam"}, {"radhe", "rādhe"}, {"raja", "rāja"},
+        {"rahu", "rāhu"}, {"sambara", "śambara"}, {"santanu", "śantanu"}, {"vasistha", "vasiṣṭha"}
+    };
+    const auto it = first.find(key);
+    return it == first.end() ? View{} : it->second;
 }
 } // namespace
 
@@ -204,6 +209,13 @@ struct Dictionary::Impl {
         auto i = lower(guard, 8, h);
         return i < guard.size() && u64(guard.bytes() + i) == h && !englishExceptions.contains(key);
     }
+    bool properName(View key) const {
+        return names.contains(key) || key == "kaurava" || key == "prabhupada";
+    }
+    bool properPlural(View input, View key) const {
+        return key.size() > 1 && key.ends_with('s') && g_ascii_isupper(input.front()) &&
+               properName(key.substr(0, key.size() - 1));
+    }
     std::string lookupKey(View input) const {
         if (input.empty() || input.size() > 256 || input == "Brahman" ||
             !std::all_of(input.begin(), input.end(), [](char c) {
@@ -224,19 +236,44 @@ struct Dictionary::Impl {
 Dictionary::Dictionary(const std::filesystem::path &dir) : impl_(std::make_unique<Impl>(dir)) {}
 Dictionary::~Dictionary() = default;
 
-std::string Dictionary::scripture(View token) const {
+std::string Dictionary::scripture(View token, std::vector<ItalicRange> *italics) const {
+    if (italics) italics->clear();
     const auto ref = scripture_detail::parse(token);
     if (!ref) return {};
-    if (impl_->scripture)
-        return scripture_detail::read(*ref, [&](const std::string &k) { return impl_->scripture->get(k); });
-    if (ref->book != "BG") return {};
-    static const std::unordered_map<View, View> references = {
-#include "scripture-references.inc"
+    scripture_detail::OnPart onPart;
+    std::vector<ItalicRange> ranges;
+    if (italics) onPart = [&](scripture_detail::Part kind, size_t base, const std::string &text) {
+        if (kind == scripture_detail::Part::Verse) {
+            ranges.push_back({base, base + text.size()});
+        } else if (kind == scripture_detail::Part::Translation) {
+            // Classify the existing manuscript words. Never respell a word or
+            // expand a trigger inside the supplied translation.
+            static const std::unique_ptr<GRegex, decltype(&g_regex_unref)> words(
+                g_regex_new(R"([\p{L}\p{M}]+(?:[-‑–][\p{L}\p{M}]+)*)", G_REGEX_OPTIMIZE, {}, nullptr), g_regex_unref);
+            GMatchInfo *match = nullptr;
+            g_regex_match(words.get(), text.c_str(), {}, &match);
+            std::unique_ptr<GMatchInfo, decltype(&g_match_info_free)> owner(match, g_match_info_free);
+            while (g_match_info_matches(match)) {
+                int begin, end;
+                g_match_info_fetch_pos(match, 0, &begin, &end);
+                if (italicWord(View(text).substr(begin, end - begin), false))
+                    ranges.push_back({base + begin, base + end});
+                g_match_info_next(match, nullptr);
+            }
+        }
     };
-    return scripture_detail::render(*ref, [&](const std::string &number, bool translation) {
+    auto fallback = [&](const std::string &number, bool translation) {
+        if (ref->book != "BG") return std::string{};
+        static const std::unordered_map<View, View> references = {
+#include "scripture-references.inc"
+        };
         auto entry = references.find("BG" + number + (translation ? "T" : ""));
         return entry == references.end() ? std::string{} : std::string(entry->second);
-    });
+    };
+    auto text = impl_->scripture ? scripture_detail::read(*ref, [&](const std::string &k) { return impl_->scripture->get(k); }, onPart)
+                                 : scripture_detail::render(*ref, fallback, onPart);
+    if (italics && !text.empty()) *italics = std::move(ranges);
+    return text;
 }
 
 std::string withoutDiacritics(View text) { return removeMarks(text, false); }
@@ -250,12 +287,11 @@ std::string Dictionary::abbreviation(View token) const {
 std::string Dictionary::preferred(View input) const {
     const auto key = impl_->lookupKey(input);
     if (key.empty()) return {};
-    if (!editorialFirst(key).empty()) {
-        // Passage conversion must make the same choice as a single Ctrl tap.
-        // Use the actual filtered list so a preference cannot add a missing
-        // entry to a different or incomplete dictionary.
-        auto options = candidates(input);
-        if (!options.empty()) return options.front();
+    if (auto first = editorialFirst(key); !first.empty()) return matchCase(input, first);
+    // An English plural of a proper name retains the singular's spelling.
+    if (impl_->properPlural(input, key)) {
+        auto singular = preferred(input.substr(0, input.size()-1));
+        if (!singular.empty()) return singular + input.back();
     }
     View canonical = impl_->bookWord(key);
     if (canonical.empty()) {
@@ -264,6 +300,14 @@ std::string Dictionary::preferred(View input) const {
         canonical = matches.front();
     }
     return validWord(canonical) ? matchCase(input, canonical) : std::string{};
+}
+
+bool Dictionary::attestedSpelling(View word) const {
+    const auto key = plainKey(word);
+    const auto spelling = morphologyKey(word);
+    if (impl_->names.contains(key) && morphologyKey(preferred(key)) == spelling) return true;
+    const auto grammatical = forms(impl_->morph.get(key));
+    return std::any_of(grammatical.begin(), grammatical.end(), [&](View v){ return morphologyKey(v) == spelling; });
 }
 
 std::string Dictionary::correction(View input, bool spelling, bool contractions) const {
@@ -302,12 +346,27 @@ bool compoundParts(View input, std::vector<View> &parts, std::vector<View> &sepa
 }
 }
 
-bool Dictionary::italicWord(View input) const {
+bool Dictionary::italicWord(View input, bool individual) const {
     if (input.empty() || input.size() > 256) return false;
+    // Stripping arbitrary accents would classify French and Spanish words by
+    // a coincidental Sanskrit dictionary entry. Only accept Roman Sanskrit.
+    GlibString nfc(g_utf8_normalize(input.data(), input.size(), G_NORMALIZE_NFC), g_free);
+    if (!nfc) return false;
+    constexpr std::u32string_view signs = U"āīūṛṝḷḹṅñṭḍṇśṣḥṁṃ";
+    for (const char *p = nfc.get(); *p; p = g_utf8_next_char(p)) {
+        auto ch = g_unichar_tolower(g_utf8_get_char(p));
+        if (!(ch >= 'a' && ch <= 'z') && ch != '-' && ch != U'‑' && ch != U'–' &&
+            signs.find(ch) == signs.npos) return false;
+    }
     const auto key = plainKey(input);
     static const std::unordered_set<View> loans = {"guru","gurus","dharma","dharmas","karma","karmas","yoga","yogas"};
-    if (loans.contains(key) && g_ascii_islower(input.front())) return true;
-    if (impl_->names.contains(key) || romanCompounds.contains(key)) return false;
+    if (loans.contains(key)) {
+        if (!individual) return false;
+        if (g_ascii_islower(input.front())) return true;
+    }
+    // The translation-derived name index omits the author's own honorific.
+    if (impl_->properName(key) || romanCompounds.contains(key) ||
+        (key.ends_with('s') && impl_->properName(View(key).substr(0, key.size()-1)))) return false;
     if (compoundForms.contains(key)) return true;
     auto canonical = preferred(key);
     if (canonical.empty()) return false;
@@ -360,7 +419,9 @@ std::vector<std::string> Dictionary::candidates(View input, bool diacritics) con
             auto end = canonical.find('-');
             auto piece = canonical.substr(0,end);
             bool usable = validWord(piece) && ((i+1==parts.size()) == (end==View::npos));
-            auto form = usable ? matchCase(parts[i],piece) : preferred(parts[i]);
+            auto first = editorialFirst(lowercase(parts[i]));
+            auto form = !first.empty() ? matchCase(parts[i], first) :
+                        usable ? matchCase(parts[i],piece) : preferred(parts[i]);
             output += form.empty() ? std::string(parts[i]) : form;
             canonical = end == View::npos ? View{} : canonical.substr(end+1);
         }
@@ -391,12 +452,13 @@ std::vector<std::string> Dictionary::candidates(View input, bool diacritics) con
         auto cased = matchCase(input, form);
         if (seen.emplace(lowercase(cased)).second) out.emplace_back(std::move(cased));
     };
+    if (!editorialFirst(key).empty() || dict.properPlural(input, key)) {
+        auto spelling = preferred(input);
+        out.push_back(spelling);
+        seen.emplace(lowercase(spelling));
+    }
     add(canonical);
     for (auto v : recovered) add(v);
-    if (auto prefer = editorialFirst(key); !prefer.empty()) {
-        auto it = std::find(out.begin(), out.end(), matchCase(input, prefer));
-        if (it != out.end()) std::rotate(out.begin(), it, it + 1);
-    }
     return out;
 }
 } // namespace keyjaya

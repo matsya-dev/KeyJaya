@@ -2,7 +2,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0)
 
 add_subdirectory(triggers)
-add_library(keyjaya_dictionary STATIC dictionary.cpp)
+add_library(keyjaya_dictionary STATIC dictionary.cpp passage_encoding.cpp passage_words.cpp)
 set_target_properties(keyjaya_dictionary PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(keyjaya_dictionary PUBLIC cxx_std_20)
 target_compile_options(keyjaya_dictionary PRIVATE -Wall -Wextra -Wpedantic)

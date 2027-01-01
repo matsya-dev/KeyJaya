@@ -7,9 +7,9 @@
 #include <QVBoxLayout>
 
 namespace keyjaya {
-Recorder::Recorder(bool word, const QString &other)
-    : word(word), other(other), prompt(new QLabel("Press and release your shortcut.")) {
-    setWindowTitle(word ? "Record word shortcut" : "Record letter shortcut");
+Recorder::Recorder(bool word, QStringList reserved, bool encoding)
+    : word(word), reserved(std::move(reserved)), prompt(new QLabel("Press and release your shortcut.")) {
+    setWindowTitle(encoding ? "Record encoding shortcut" : word ? "Record word shortcut" : "Record letter shortcut");
     auto *layout = new QVBoxLayout(this);
     layout->addWidget(prompt);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
@@ -55,11 +55,11 @@ bool Recorder::eventFilter(QObject *watched, QEvent *event) {
         return true;
     }
     auto value = QString::fromStdString(shortcut);
-    if (value == other) {
-        prompt->setText("The other conversion uses this shortcut. Try another.");
+    if (reserved.contains(value)) {
+        prompt->setText("KeyJaya already uses this shortcut. Try another.");
         return true;
     }
-    pressed=code; pending=value;
+    scanCode=e->nativeScanCode(); pressed=code; pending=value;
     return true;
 }
 }

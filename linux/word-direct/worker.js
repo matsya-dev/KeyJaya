@@ -136,7 +136,7 @@ chrome.runtime.onMessage.addListener((msg,s,reply)=>{
   if (msg?.type==="keyjaya-word-undo" && fromEditor(s)) {
     if (lease && sameFrame(lease,{tabId:s.tab.id,frameId:s.frameId,documentId:s.documentId}) &&
         lease.sentSettings && globalSettings && !globalSettings.paused &&
-        ["select-word","extend-left","select-paragraph-start","trim-right","remove-selection"].includes(msg.command)) {
+        ["select-word","extend-left","select-paragraph-start","trim-right","remove-selection","history"].includes(msg.command)) {
       try {lease.port.postMessage({command:"undo-"+msg.command});reply({ok:true});return false;} catch {}
     }
     reply({ok:false});return false;
@@ -163,10 +163,37 @@ chrome.runtime.onMessage.addListener((msg,s,reply)=>{
         !/^(?:BG|CC|CB|SB|ISO|BS|NOI)(?:(?:ADI|MADHYA|ANTYA)?[0-9][0-9.‑–-]*|INV)(?:VT|V|T)?R?$/i.test(reference)) {
       reply({ok:false});return false;
     }
-    chrome.runtime.sendNativeMessage("org.keyjaya.word_lookup",{reference}).then(result=>{
+    const styled=msg.autoItalics===true;
+    chrome.runtime.sendNativeMessage("org.keyjaya.word_lookup",styled ? {styledReference:reference} : {reference}).then(result=>{
+      if (styled) {
+        const runs=result?.runs;
+        let length=0;
+        const valid=Array.isArray(runs) && runs.length>0 && runs.every(r=>Array.isArray(r) && r.length===2 &&
+          typeof r[0]==="string" && r[0].length>0 && !r[0].includes("\0") &&
+          typeof r[1]==="boolean" && (length+=r[0].length)<=200000);
+        reply(valid ? {ok:true,runs} : {ok:false});
+        return;
+      }
       const passage=result?.passage;
       reply(typeof passage==="string" && passage.length>0 && passage.length<=200000 && !passage.includes("\0")
         ? {ok:true,passage} : {ok:false});
+    },()=>reply({ok:false}));
+    return true;
+  }
+  if (msg?.type==="keyjaya-passage-words" && fromEditor(s)) {
+    const {source, destination, tokens} = msg;
+    const styled=msg.autoItalics===true;
+    const tokenPattern=/^[\p{L}\p{M}\p{N}]+(?:[‑–-][\p{L}\p{M}\p{N}]+)*$/u;
+    if (!["unknown","unicode","balaram"].includes(source) || !["unicode","balaram","plain"].includes(destination) ||
+        !Array.isArray(tokens) || !tokens.length || tokens.length>96 ||
+        !tokens.every(t=>typeof t==="string" && t.length<=96 && tokenPattern.test(t))) {
+      reply({ok:false});return false;
+    }
+    const validText=w=>typeof w==="string" && w.length>0 && w.length<=1024 && !/[\x00-\x1f]/.test(w);
+    const key=styled ? "styledWords" : "words";
+    chrome.runtime.sendNativeMessage("org.keyjaya.word_lookup",{[key]:[source,destination,...tokens]}).then(words=>{
+      const valid=styled ? w=>Array.isArray(w) && w.length===2 && validText(w[0]) && typeof w[1]==="boolean" : validText;
+      reply(Array.isArray(words) && words.length===tokens.length && words.every(valid) ? {ok:true,words} : {ok:false});
     },()=>reply({ok:false}));
     return true;
   }

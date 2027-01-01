@@ -99,7 +99,7 @@ FORMAT_KEYS = {'select-word':('CTRL SHIFT','Left'), 'extend-left':('SHIFT','Left
                'italic':('CTRL','i'), 'collapse-end':('','Right')}
 UNDO_KEYS = {'undo-select-word':FORMAT_KEYS['select-word'], 'undo-extend-left':FORMAT_KEYS['extend-left'],
              'undo-select-paragraph-start':('CTRL SHIFT','Up'), 'undo-trim-right':('SHIFT','Right'),
-             'undo-remove-selection':('','BackSpace')}
+             'undo-remove-selection':('','BackSpace'), 'undo-history':('CTRL','z')}
 WORD_KEYS = {**FORMAT_KEYS, **UNDO_KEYS}
 
 

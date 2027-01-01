@@ -18,7 +18,7 @@ Choose your operating system:
 | --- | --- | --- |
 | Windows (64-bit) | [Download for Windows](https://github.com/matsya-dev/KeyJaya/releases/download/v1.9.11/KeyJaya-Setup-v1.9.11.exe) | Run the installer. [Windows guide](docs/USER_GUIDE.md) |
 | macOS 13 or later (Intel or Apple silicon) | [Download for Mac](https://github.com/matsya-dev/KeyJaya/releases/download/mac-v1.9.11/KeyJaya-Setup.pkg) | Run the installer and enable Accessibility when prompted. [Mac guide](mac/README.md) |
-| Arch Linux / Omarchy (64-bit) | [Download for Linux](https://github.com/matsya-dev/KeyJaya/releases/tag/linux-v0.6.0) | Follow the [Linux installation guide](linux/packaging/QUICKSTART.md). |
+| Arch Linux / Omarchy (64-bit) | [Download for Linux](https://github.com/matsya-dev/KeyJaya/releases/tag/linux-v0.7.0) | Follow the [Linux installation guide](linux/packaging/QUICKSTART.md). |
 
 [All releases](https://github.com/matsya-dev/KeyJaya/releases)
 

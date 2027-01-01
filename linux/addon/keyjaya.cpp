@@ -1,4 +1,5 @@
 #include "dictionary.hpp"
+#include "passage_words.hpp"
 #include "target.hpp"
 #include "letters.hpp"
 #include "qtselectionprotocol.hpp"
@@ -93,7 +94,7 @@ struct Neighbors {
     }
 };
 
-enum class EditKind { Word, Passage, Expansion, Letter };
+enum class EditKind { Word, Passage, Expansion, Letter, Encoding };
 
 struct Edit {
     EditKind kind;
@@ -106,6 +107,7 @@ struct Edit {
     size_t next = 0;
     std::optional<Target> replacing;
     std::optional<Neighbors> neighbors;
+    size_t unchangedPrefixBytes = 0;
 };
 
 const KeyStates chordModifiers{KeyState::Shift, KeyState::Alt, KeyState::Mod5,
@@ -230,6 +232,24 @@ public:
                         edit_->neighbors.reset();
                         return;
                     }
+                    // GtkTextView can clip the beginning of a selection from
+                    // its post-commit snapshot. If the omitted prefix was
+                    // unchanged, undo only the suffix we can verify in full.
+                    if (edit_->kind == EditKind::Encoding && edit_->neighbors &&
+                        s.cursor() == s.anchor() && s.cursor() && s.cursor() < edit_->shown.length) {
+                        const auto &shown = edit_->shown;
+                        const auto skip = keyjaya::byteOffset(shown.text, shown.length - s.cursor());
+                        Word tail{0, s.cursor(), shown.text.substr(skip)};
+                        if (edit_->original.range.text.starts_with(std::string_view(shown.text).substr(0, skip)) &&
+                            keyjaya::rangeAtCaret(s, tail) &&
+                            edit_->neighbors->corroborates(Neighbors::around(s, tail))) {
+                            edit_->shown = std::move(tail);
+                            edit_->unchangedPrefixBytes = skip;
+                            edit_->replacing.reset();
+                            edit_->neighbors.reset();
+                            return;
+                        }
+                    }
                     // Rebase once, only on the commit acknowledgement. Require
                     // the complete output immediately before the insertion point
                     // and matching context on the overlapping sides.
@@ -256,17 +276,17 @@ public:
     }
 
 private:
-    bool undo(KeyEvent &event, InputContext &ic) {
+    bool undo(KeyEvent &event, InputContext &ic, bool encodingChord = false) {
         const auto &id = ic.uuid();
-        if (event.isRelease() && consumedBackspace_ == id) {
+        if (!encodingChord && event.isRelease() && consumedBackspace_ == id) {
             consumedBackspace_.reset();
             event.filterAndAccept();
             return true;
         }
         if (event.isRelease() || !edit_ || edit_->context != id || !canEdit(ic) ||
-            event.rawKey().states().test(KeyState::Ctrl) ||
+            (!encodingChord && event.rawKey().states().test(KeyState::Ctrl)) ||
             event.rawKey().states().testAny(chordModifiers) ||
-            edit_->original.range.text == edit_->shown.text ||
+            std::string_view(edit_->original.range.text).substr(edit_->unchangedPrefixBytes) == edit_->shown.text ||
             !shownAtCaret(ic.surroundingText(), *edit_)) return false;
 
         auto edit = std::exchange(edit_, {});
@@ -277,8 +297,9 @@ private:
             position = edit->original.cursor - edit->original.range.start;
         }
         event.filterAndAccept();
-        consumedBackspace_ = id;
-        replaceTarget(ic, Target{edit->shown, end, end}, edit->original.range.text, position);
+        if (encodingChord) consumedShortcut_ = HeldShortcut{id, event.rawKey()};
+        else consumedBackspace_ = id;
+        replaceTarget(ic, Target{edit->shown, end, end}, edit->original.range.text.substr(edit->unchangedPrefixBytes), position);
         return true;
     }
 
@@ -296,18 +317,24 @@ private:
                     replacement = std::move(*value);
                     kind = EditKind::Expansion;
                 } else if (isTokenTarget(ic.surroundingText(), target) && (!target.selected() ||
-                           std::all_of(target.range.text.begin(), target.range.text.end(), keyjaya::asciiAlnum) ||
-                           !dictionary_->candidates(target.range.text, diacritics).empty())) {
+                           std::all_of(target.range.text.begin(), target.range.text.end(), keyjaya::asciiAlnum))) {
                     choices = dictionary_->candidates(target.range.text, diacritics);
                     if (choices.empty()) return false;
                     if (mode == keyjaya::OutputMode::Balaram) for (auto &v : choices) v=keyjaya::toBalaram(v);
-                    choices.push_back(target.range.text);
+                    if (choices.front() != target.range.text) choices.push_back(target.range.text);
                     kind = EditKind::Word;
                 } else {
-                    if (!diacritics) return false;
-                    replacement = keyjaya::convertSelection(ic.surroundingText(), target.range,
-                        [this](std::string_view word) { auto value=dictionary_->preferred(word);
-                            return controls_.get().mode == keyjaya::OutputMode::Balaram && !value.empty() ? keyjaya::toBalaram(value) : value; });
+                    kind = EditKind::Encoding;
+                    const auto &s = ic.surroundingText();
+                    const auto &text = s.text();
+                    const auto begin = keyjaya::byteOffset(text, target.range.start);
+                    const auto end = begin + target.range.text.size();
+                    const auto destination = mode == keyjaya::OutputMode::Plain ? keyjaya::PassageMode::Plain :
+                        mode == keyjaya::OutputMode::Balaram ? keyjaya::PassageMode::Legacy : keyjaya::PassageMode::Unicode;
+                    personal_.refresh();
+                    replacement = keyjaya::passageWords(target.range.text,
+                        keyjaya::bounded(text, begin, text.size()), keyjaya::bounded(text, 0, end),
+                        keyjaya::PassageMode::Auto, destination, *dictionary_, personal_.entries());
                     if (replacement == target.range.text) return false;
                 }
             } catch (const std::exception &) {
@@ -320,6 +347,11 @@ private:
         if (!edit_->choices.empty()) {
             replacement = edit_->choices[edit_->next];
             edit_->next = (edit_->next + 1) % edit_->choices.size();
+            // An editorial first spelling can already be on screen. At its
+            // end only the cycle advances. A redundant delete and commit can
+            // race the next tap before a Wayland client reports the new state.
+            if (replacement == target.range.text && !target.selected() &&
+                target.cursor == target.range.start + target.range.length) return true;
         }
         edit_->replacing = target;
         if (target.selected()) {
@@ -443,6 +475,10 @@ private:
             // normally, including when it is a different symbol or modifier.
             consumedShortcut_.reset();
         }
+        // GtkTextView records deletion of a multiline selection and its IM
+        // insertion separately. Restore the exact selection in one shortcut.
+        if (!wordKey && !letterKey && binding == "Ctrl+Z" && edit_ && edit_->kind == EditKind::Encoding &&
+            edit_->original.range.text.find('\n') != std::string::npos && undo(event, ic, true)) return;
         if (!letterKey && !wordKey && delimiter && !event.isRelease() &&
             !key.states().testAny(KeyStates{KeyState::Ctrl,KeyState::Alt,KeyState::Super,KeyState::Meta,KeyState::Mod5,KeyState::Repeat}) &&
             (!key.states().test(KeyState::Shift) || sym == FcitxKey_colon || sym == FcitxKey_exclam || sym == FcitxKey_question))
@@ -467,7 +503,8 @@ private:
         if (edit_ && edit_->kind == EditKind::Word && edit_->context == id && shownAtCaret(s, *edit_)) {
             range = edit_->shown;
         } else {
-            edit_.reset();
+            if (!(tapWord && !event.isRelease() && edit_ && edit_->kind == EditKind::Encoding))
+                edit_.reset();
             range = keyjaya::targetAtCaret(s);
         }
         if (!range) return;
@@ -488,6 +525,7 @@ private:
             edit_.reset();
             return;
         }
+        if (edit_ && edit_->kind == EditKind::Encoding) edit_.reset();
         convert(ic, target);
     }
     keyjaya::ControlReader controls_;

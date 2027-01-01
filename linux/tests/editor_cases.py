@@ -64,10 +64,15 @@ def run_editor_end(keys, tap, chord, arrows, expect, toolkit):
             lo, hi = sorted((anchor, caret))
             expect(text=document, caret=caret, selection=document[lo:hi])
             tap("Control_L")
-            # This is a positive witness that the *native* selection survived
-            # the tap. A stale snapshot immediately after Ctrl would not be.
-            keys("-k", "BackSpace")
-            expect(text=document[:lo] + document[hi:], caret=lo, selection="")
+            if os.environ.get("QT_IM_MODULE") == "keyjaya":
+                replacement = document[lo:hi].replace("Krishna","Kṛṣṇa").replace("Rama","Rāma")
+                expect(text=document[:lo]+replacement+document[hi:],caret=lo+len(replacement),selection="")
+                keys("-k","BackSpace")
+                expect(text=document)
+            else:
+                # A stock input module must never convert a truncated selection.
+                keys("-k","BackSpace")
+                expect(text=document[:lo]+document[hi:],caret=lo,selection="")
 
 
 def run_plain(root, run, bg, keys, tap, chord, wait_for, wait_input_context):

@@ -32,14 +32,15 @@ def check(directory):
     assert set(script["matches"]) == {"https://word.cloud.microsoft/*", "https://word.office.com/*",
                                      "https://onedrive.live.com/*", "https://word-edit.officeapps.live.com/*",
                                      "https://*.word-edit.officeapps.live.com/*"}
-    assert script["js"] == ["encoding-data.js", "encoding.js", "corrections-data.js", "shortcuts.js", "content.js"]
+    assert script["js"] == ["encoding-data.js", "encoding.js", "corrections-data.js", "shortcuts.js", "passage.js", "content.js"]
+    assert script["css"] == ["passage.css"]
     assert script.get("world", "ISOLATED") == "ISOLATED"
     assert script["all_frames"] and script["run_at"] == "document_start"
     popup = directory / manifest["action"]["default_popup"]
     p = PopupScripts()
     p.feed(popup.read_text())
     assert p.files == ["diagnostics.js"]
-    for name in script["js"] + p.files:
+    for name in script["js"] + script["css"] + p.files:
         assert Path(name).name == name and (directory / name).is_file(), name
 
 

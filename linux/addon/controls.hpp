@@ -17,6 +17,7 @@ struct ControlSettings {
     std::string wordKey="ControlLeft", letterKey="Backquote";
     bool spelling=false, contractions=false;
     auto otherCtrl() const {return wordKey=="ControlRight" ? FcitxKey_Control_L : FcitxKey_Control_R;}
+    bool automatic=true;
     bool operator==(const ControlSettings &) const = default;
 };
 class ControlReader {
@@ -65,7 +66,7 @@ public:
             !json_object_is_type(field("paused"),json_type_boolean)) return restarted;
         auto enabled=[&](const char *k){auto v=field(k); return json_object_is_type(v,json_type_boolean) && json_object_get_boolean(v);};
         const auto outputMode = mode=="plain" ? OutputMode::Plain : mode=="balaram" ? OutputMode::Balaram : OutputMode::Unicode;
-        last_=stamp(st);settings_={outputMode,bool(json_object_get_boolean(field("paused"))),std::string(word),std::string(letter),enabled("spelling"),enabled("contractions")};
+        last_=stamp(st);settings_={outputMode,bool(json_object_get_boolean(field("paused"))),std::string(word),std::string(letter),enabled("spelling"),enabled("contractions"),mode=="auto"};
         return restarted || before!=settings_;
     }
 };

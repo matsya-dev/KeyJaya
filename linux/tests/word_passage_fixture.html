@@ -1,0 +1,449 @@
+<script>
+(() => {
+  // Independent of the extension: observe rendered text/styles and persist only on input.
+  function read(surface=editor) {
+    return Array.from(surface.querySelectorAll('p'), p => {
+      const result=[], walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const leaf=walker.currentNode;
+        if (!leaf.length || leaf.parentElement.closest(".EOP,.Padding")) continue;
+        const css=getComputedStyle(leaf.parentElement);
+        const font=css.fontFamily.split(',')[0].replaceAll('"','');
+        const last=result.at(-1);
+        if (last && last[1]===font && last[2]===css.fontStyle) last[0]+=leaf.data;
+        else result.push([leaf.data,font,css.fontStyle]);
+      }
+      return result;
+    });
+  }
+  function show(blocks) {
+    editor.replaceChildren(...blocks.map(runs => {
+      const p=document.createElement('p');
+      p.className='Paragraph';
+      for (const [text,font,style] of runs) {
+        const run=document.createElement('span'), inner=document.createElement('span');
+        run.className='TextRun'; inner.className='NormalTextRun';
+        run.style.fontFamily=font;run.style.fontStyle=style;
+        inner.textContent=text;run.append(inner);p.append(run);
+      }
+      return p;
+    }));
+    editor.focus();
+  }
+  window.fixturePassageView=()=>[read(), JSON.parse(sessionStorage.passageModel || 'null')];
+  editor.addEventListener('input',()=>{sessionStorage.passageModel=JSON.stringify(read());report()});
+  let regressionIndex=0;
+  window.addEventListener("keydown", e=>{
+    if (!e.isTrusted || !e.altKey || !["KeyZ","KeyX","KeyW"].includes(e.code)) return;
+    e.preventDefault();
+    if (e.code==="KeyZ") {
+      const [family,rows]=JSON.parse(document.querySelector("#roman-regressions").textContent)[regressionIndex++];
+      show(rows.map(text=>[[text,family,"normal"]]));
+      sessionStorage.passageModel=JSON.stringify(read());saveModel();
+    } else if (e.code==="KeyW") {
+      const saved=JSON.parse(sessionStorage.passageModel);
+      const family=saved[0][0][1];
+      show([...saved,[["raja",family,"normal"]]]);
+      sessionStorage.passageModel=JSON.stringify(read());saveModel();
+    }
+    const walker=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);
+    const first=walker.nextNode();let last=first;
+    while (walker.nextNode()) last=walker.currentNode;
+    getSelection().setBaseAndExtent(first,0,last,last.length);
+    report();
+  });
+  // The model may preserve or discard a successful browser insertion when it
+  // rebuilds the paragraph elements. These cases exercise the real status UI.
+  let replay, pageView;
+  window.addEventListener("keydown",e=>{
+    if (!e.isTrusted || !e.altKey || !["Digit0","Minus","Equal","BracketLeft","BracketRight","Backslash"].includes(e.code)) return;
+    e.preventDefault();
+    const sample=JSON.parse(document.getElementById("long-sample").textContent);
+    window.longPassageFixture=10;
+    show(sample.map((p,i)=>[[p,i%2?"Aptos":"ScaGoudy","normal"]]));
+    const ps=[...editor.children];
+    ps.forEach((p,i)=>{p.setAttribute("paraid",String(i+1));p.setAttribute("paraeid","fixture");});
+    const original=ps.map(p=>p.cloneNode(true));
+    pageView?.remove();pageView=null;
+    const one=e.code==="BracketLeft";
+    const first=ps[0].querySelector(".NormalTextRun").firstChild;
+    const end=ps[one ? 0 : 3].querySelector(".NormalTextRun").firstChild;
+    getSelection().setBaseAndExtent(first,3,end,end.length-1);
+    const key=e.code;
+    replay=()=>{
+      if (key==="BracketRight") return; // No post-insertion redraw.
+      const live=[...editor.querySelectorAll("p")];
+      if (key==="Backslash") {
+        // A virtualized editor now exposes just the first converted paragraph.
+        for (const p of live.slice(1)) p.remove();
+        sessionStorage.passageModel=JSON.stringify(read());report();return;
+      }
+      for (let i=0;i<(one ? 1 : live.length);i++) {
+        const revert=key==="Equal" || (key==="Minus" && i>=2);
+        live[i].replaceWith(revert ? original[i] : live[i].cloneNode(true));
+      }
+      sessionStorage.passageModel=JSON.stringify(read());report();
+    };
+    sessionStorage.passageModel=JSON.stringify(read());saveModel();report();
+  });
+  editor.addEventListener("input",()=>{
+    if (replay) {setTimeout(replay,180);replay=null;}
+  });
+  // Word can keep just the endpoint paragraph in the editing surface. Its
+  // page view paints the logical range, while paste operates on the model.
+  const clipboardView=document.createElement("div");
+  clipboardView.tabIndex=-1;
+  clipboardView.id="WACViewPanel_ClipboardElement";clipboardView.className="WACEditing EditingSurfaceBody";
+  clipboardView.setAttribute("contenteditable","false");
+  editor.after(clipboardView);
+  let logical=null;
+  function paintLogical(highlight) {
+    pageView.replaceChildren(...logical.blocks.map((runs,i)=>{
+      const wrapper=document.createElement("div"),p=document.createElement("p");
+      wrapper.className="ParaWrappingDiv";p.className="Paragraph";
+      p.setAttribute("paraid",String(i+1));p.setAttribute("paraeid","logical");
+      for (const [value,font,style] of runs) {
+        const run=document.createElement("span"),normal=document.createElement("span");
+        run.className="TextRun";normal.className="NormalTextRun";
+        run.style.fontFamily=font;run.style.fontStyle=style;
+        normal.textContent=value;
+        if (highlight && value!=="[" && value!=="]") normal.classList.add("Selected");
+        run.append(normal);p.append(run);
+      }
+      const marker=document.createElement("span");marker.className="EOP";
+      marker.contentEditable="false";marker.setAttribute("aria-hidden","true");
+      if (logical.layout) {
+        const [margin,line,props]=logical.layout[i];
+        wrapper.style.marginBottom=margin;p.style.lineHeight=line;
+        marker.setAttribute("data-ccp-props",props);
+        if (!runs.length && i%2) p.append(document.createElement("br"));
+      }
+      marker.textContent="\u200b";p.append(marker);
+      wrapper.append(p);return wrapper;
+    }));
+  }
+  window.addEventListener("keydown",e=>{
+    if (!e.isTrusted || !e.altKey || !["KeyJ","KeyU","KeyY","KeyB","KeyN","KeyM","KeyG","KeyV","KeyP","KeyL","KeyO","KeyH","KeyT"].includes(e.code)) return;
+    e.preventDefault();
+    const sample=JSON.parse(document.getElementById("long-sample").textContent);
+    step++;
+    const blocks=sample.map((v,i)=>[[v,i%2?"Aptos":"ScaGoudy",i%2?"italic":"normal"]]);
+    // The second paragraph contains both raja and an already-spelled kīrtana.
+    // Start it upright so the saved model must acquire both italic spans.
+    if (e.code==="KeyH") blocks[1][0][2]="normal";
+    const mirrored=["KeyP","KeyL","KeyO","KeyH","KeyT"].includes(e.code);
+    if (e.code==="KeyP") for (const runs of blocks) runs[0][1]="ScaGoudy";
+    if (mirrored || e.code==="KeyJ") {
+      blocks[0].unshift(["[",...blocks[0][0].slice(1)]);blocks[3].push(["]",...blocks[3][0].slice(1)]);
+    }
+    window.longChangeSettled=false;
+    logical={blocks,source:sample.join("\n"),reject:e.code==="KeyY",exportDom:e.code==="KeyG",virtual:e.code==="KeyV",mirrored,ignorePaste:e.code==="KeyL",discard:e.code==="KeyO",unmount:e.code==="KeyT"};
+    delete sessionStorage.wordParaLayout;
+    if (e.code==="KeyH") {
+      // Actual blank paragraphs, including two adjacent ones. Word stores
+      // paragraph properties on the end marker and paints spacing on a wrapper.
+      blocks.splice(3,0,[]);blocks.splice(2,0,[],[]);blocks.splice(1,0,[]);
+      logical.layout=blocks.map((_,i)=>[i%2?"":"18px",i%2?"24px":"",JSON.stringify({"469777462":i*20})]);
+      sessionStorage.wordParaLayout=JSON.stringify(logical.layout);
+    }
+    pageView?.remove();pageView=document.createElement("section");pageView.setAttribute("aria-hidden","true");editor.after(pageView);
+    paintLogical(!mirrored);
+    if (mirrored) {
+      // A genuine browser selection and a separate, initially identical Word
+      // page. Only the paste handler updates the saved document in this case.
+      if (e.code==="KeyP") {
+        const panel=document.createElement("div");panel.id="WACViewPanel";
+        editor.before(panel);panel.append(editor);panel.after(pageView);
+      } else if (e.code==="KeyH") {
+        editor.id="word-native-editor";editor.classList.add("WACEditing","EditingSurfaceBody");
+      }
+      editor.replaceChildren(...[...pageView.children].map(w=>w.firstElementChild.cloneNode(true)));
+      if (e.code==="KeyH") {
+        // The live typing surface omits two consecutive blank paragraphs
+        // from the independently rendered document page.
+        editor.children[4].remove();editor.children[3].remove();
+      }
+      editor.focus();
+      const first=editor.firstElementChild.querySelectorAll(".NormalTextRun")[1].firstChild;
+      const last=editor.lastElementChild.querySelector(".NormalTextRun").firstChild;
+      getSelection().setBaseAndExtent(last,last.length,first,0);
+      window.fixturePassageView=()=>[read(pageView),JSON.parse(sessionStorage.wordPageModel),read()];
+      sessionStorage.wordPageModel=JSON.stringify(read(pageView));
+      window.longPassageFixture=12;report();return;
+    }
+    if (logical.virtual) {
+      // Word's clipboard view has all four even though the two middle page
+      // paragraphs are unmounted. The native selection is exposed on copy.
+      clipboardView.replaceChildren(...[...pageView.children].map(w=>w.firstElementChild.cloneNode(true)));
+      pageView.children[1].remove();pageView.children[1].remove();
+    }
+    // The DOM caret exposes a single unrelated position, never the four paragraphs.
+    show([[["","Aptos","normal"]]]);
+    const endpoint=editor.firstElementChild;endpoint.setAttribute("paraid","4");endpoint.setAttribute("paraeid","logical");
+    getSelection().collapse(endpoint,0);
+    if (e.code==="KeyB") {
+      clipboardView.replaceChildren(...[...pageView.children].map(w=>w.firstElementChild.cloneNode(true)));
+      for (const mark of clipboardView.querySelectorAll(".Selected")) mark.classList.remove("Selected");
+      // Only the Word export view owns a DOM range in this mode.
+      for (const mark of pageView.querySelectorAll(".Selected")) mark.classList.remove("Selected");
+      clipboardView.focus();
+      const leaves=clipboardView.querySelectorAll(".NormalTextRun");
+      getSelection().setBaseAndExtent(leaves[0].firstChild,0,leaves[3].firstChild,leaves[3].firstChild.length);
+    }
+    if (e.code==="KeyN") {
+      editor.replaceChildren(...[...pageView.children].map(w=>w.firstElementChild.cloneNode(true)));
+      pageView.remove();pageView=null;clipboardView.replaceChildren();
+      getSelection().collapse(editor.lastChild,0);
+      window.fixturePassageView=()=>[read(),JSON.parse(sessionStorage.passageModel)];
+      sessionStorage.passageModel=JSON.stringify(read());
+      window.longPassageFixture=11;report();return;
+    }
+    logical.move=e.code==="KeyM";
+    window.fixturePassageView=()=>[read(pageView),logical.blocks.map(r=>[[r.map(v=>v[0]).join(""),r[0][1],r[0][2]]])];
+    window.longPassageFixture=11;report();
+  });
+  window.addEventListener("keyup",e=>{
+    if (e.code==="ControlLeft" && logical?.unmount) {
+      logical.unmount=false;pageView.replaceChildren();report();
+    }
+    if (e.code==="ControlLeft" && logical?.move) {
+      logical.move=false;pageView.children[1].querySelector(".Selected").classList.remove("Selected");
+      setTimeout(()=>{window.longChangeSettled=true;report();},300);
+    }
+  });
+  clipboardView.addEventListener("copy",e=>{
+    if (!logical) return;
+    // A mismatch represents a part of the logical range missing from the page.
+    if (logical.virtual) {
+      clipboardView.focus();
+      const leaves=clipboardView.querySelectorAll(".NormalTextRun");
+      getSelection().setBaseAndExtent(leaves[0].firstChild,0,leaves[3].firstChild,leaves[3].firstChild.length);
+    }
+    if (logical.exportDom) {
+      clipboardView.replaceChildren(...[...pageView.children].map(w=>w.firstElementChild.cloneNode(true)));
+      return;
+    }
+    if (logical.reject) setTimeout(()=>{window.longChangeSettled=true;report();},0);
+    e.clipboardData.setData("text/plain",logical.source+(logical.reject?"\nraja":""));
+    e.preventDefault();
+  });
+  function pasteLogical(e) {
+    if (!logical) return;
+    if (logical.mirrored) {
+      const sel=getSelection();
+      if (e.target!==editor || sel.isCollapsed || !editor.contains(sel.focusNode))
+        throw new Error("Word lost its native selection before the paste");
+      if (logical.ignorePaste) {window.longChangeSettled=true;report();return;}
+    }
+    e.preventDefault();
+    const template=document.createElement("template");template.innerHTML=e.clipboardData.getData("text/html");
+    const ps=[...template.content.children];
+    const paras=ps.filter(p=>!logical.layout || p.textContent.length);
+    const incoming=paras.map(p=>[...p.querySelectorAll("span:not(.EOP)")].map(
+      s=>[s.textContent,s.style.fontFamily.replaceAll('"',''),s.style.fontStyle]));
+    if (incoming.length===logical.blocks.length && incoming.map(r=>r.map(s=>s[0]).join("")).join("\n")===e.clipboardData.getData("text/plain")) {
+      if (logical.layout) {
+        logical.layout=paras.map(p=>[p.style.marginBottom,p.style.lineHeight,p.querySelector(".EOP")?.getAttribute("data-ccp-props")]);
+        sessionStorage.wordParaLayout=JSON.stringify(logical.layout);
+      }
+      const before=logical.blocks[0][0],after=logical.blocks.at(-1).at(-1);
+      if (before[0]==="[") incoming[0][0][0]="["+incoming[0][0][0];
+      if (after[0]==="]") incoming.at(-1).at(-1)[0]+="]";
+      logical.blocks=incoming;
+    }
+    if (logical.mirrored) {
+      if (logical.discard) {
+        // The handler consumed the paste. A first paint looks converted but
+        // the next render loads the original paragraphs from the saved model.
+        paintLogical(false);
+      } else {
+        sessionStorage.wordPageModel=JSON.stringify(logical.blocks);
+      }
+      // Render from the saved model after the input event has returned.
+      setTimeout(()=>{
+        logical.blocks=JSON.parse(sessionStorage.wordPageModel);
+        paintLogical(false);window.longChangeSettled=true;report();
+      },180);
+      return;
+    }
+    paintLogical(false);report();
+    setTimeout(()=>{paintLogical(false);report();},180);
+  }
+  editor.addEventListener("paste",pasteLogical);
+  clipboardView.addEventListener("paste",pasteLogical);
+  // Word may split a proofed run on modifier down and rewrap text again after
+  // the release. Keep the same logical selection across both native events.
+  function rewrapEnd() {
+    const paragraph=editor.querySelector('p:last-of-type[data-last-paragraph]');
+    const replacement=paragraph.cloneNode(true);
+    paragraph.replaceWith(replacement);
+    const last=replacement.querySelector('.NormalTextRun');
+    const proof=document.createElement('span');
+    proof.className='SpellingErrorV2Themed';
+    proof.textContent=last.textContent;
+    last.replaceChildren(proof);
+    const first=editor.querySelector('.NormalTextRun').firstChild;
+    getSelection().setBaseAndExtent(proof.firstChild,proof.firstChild.length,first,0);
+  }
+  let verifyPending;
+  window.addEventListener('keydown',e=>{
+    if (e.code!=='ControlLeft' || getSelection().isCollapsed) return;
+    if (window.longPassageFixture===7) rewrapEnd();
+    if (window.longPassageFixture===6) {
+      // Simulate a synchronous Word layout that delays dispatch of keyup
+      // beyond the 500 ms gesture limit even for a 25 ms physical tap.
+      const until=performance.now()+650;
+      while (performance.now()<until) { /* editor's main thread is busy */ }
+    }
+  });
+  window.addEventListener('keyup',e=>{
+    if (e.code!=='ControlLeft' || getSelection().isCollapsed) return;
+    if (window.longPassageFixture===7) {
+      editor.dataset.layoutRevision=String(performance.now());
+      rewrapEnd();
+    } else if (window.longPassageFixture===8) {
+      // An actual document edit in the middle must win over the pending lookup.
+      const run=editor.children[1].querySelector('.TextRun');
+      run.style.fontStyle='normal';
+      sessionStorage.passageModel=JSON.stringify(read());
+      clearTimeout(verifyPending);
+      verifyPending=setTimeout(()=>{window.longChangeSettled=true;report();},800);
+    }
+  });
+  window.addEventListener('keydown',e=>{
+    if (!e.isTrusted || !e.altKey || !['Digit6','Digit7','Digit8','Digit9'].includes(e.code)) return;
+    e.preventDefault();
+    const sample=JSON.parse(document.getElementById('long-sample').textContent);
+    window.longPassageFixture=Number(e.key);
+    sessionStorage.longPassageFixture=String(window.longPassageFixture);
+    const n=['Digit7','Digit9'].includes(e.code) ? 64 : 4;
+    const paragraphs=Array.from({length:n},(_,i)=>{
+      const extra=n>4 ? Array.from({length:8},(_,j)=>' item'+(i*8+j)).join('') : '';
+      return [[sample[i%4]+extra,i%2?'Aptos':'ScaGoudy',i%2?'italic':'normal']];
+    });
+    if (e.code==='Digit9') {
+      const runs=paragraphs.flat();
+      runs.slice(0,-1).forEach(run=>{run[0]+=' ';});
+      show([runs]);
+    } else show(paragraphs);
+    const all=[...editor.querySelectorAll('p')];
+    if (e.code==='Digit7') {
+      editor.replaceChildren();
+      for (const [i,p] of all.entries()) {
+        const wrapper=document.createElement('div');
+        wrapper.className='ParaWrappingDiv';
+        p.setAttribute('paraid',String(i));
+        p.setAttribute('paraeid','1');
+        wrapper.append(p);
+        if (i) editor.append(document.createTextNode('\n'));
+        editor.append(wrapper);
+      }
+      all.at(-1).dataset.lastParagraph='true';
+    }
+    const first=all[0].querySelector('.NormalTextRun').firstChild;
+    const last=all.at(-1).querySelectorAll('.NormalTextRun');
+    const end=last[last.length-1].firstChild;
+    getSelection().setBaseAndExtent(end,end.length,first,0);
+    sessionStorage.passageModel=JSON.stringify(read());saveModel();report();
+  });
+  window.addEventListener('keydown',e=>{
+    if (!e.isTrusted || !e.altKey || !['Digit1','Digit2','Digit3','Digit4','Digit5'].includes(e.code)) return;
+    e.preventDefault();
+    if (['Digit3','Digit4','Digit5'].includes(e.code)) {
+      if (e.code==='Digit5') {
+        show([[['<raja K / räja ','ScaGoudy','normal'],['raja K / rāja>','Aptos','italic']]]);
+        sessionStorage.passageModel=JSON.stringify(read());saveModel();
+      }
+      if (e.code==='Digit3') {
+        show([[['<ra\u0308ja, ','ScaGoudy','normal'],['mañana','Aptos','italic'],['>','ScaGoudy','normal']]]);
+        const inner=editor.querySelector('.NormalTextRun');
+        const proof=document.createElement('span');
+        proof.className='SpellingErrorV2Themed';
+        proof.append(inner.firstChild.splitText(3));inner.append(proof);
+        sessionStorage.passageModel=JSON.stringify(read());saveModel();
+      }
+      // Select inside the two edge runs, even after the browser has replaced
+      // their original text nodes. Use the current document without repainting it.
+      const leaves=[], walk=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) if (walk.currentNode.length) leaves.push(walk.currentNode);
+      getSelection().setBaseAndExtent(leaves[0],1,leaves.at(-1),leaves.at(-1).length-1);
+      report();return;
+    }
+    const legacy=e.code==='Digit1', font=legacy?'ScaGoudy':'Aptos';
+    const runs=[[['Before [','Aptos','normal'],[legacy?'Çré ':'Śrī ',font,'normal'],
+      [legacy?'Kåñëa':'Kṛṣṇa',font,'italic']], [],
+      [[legacy?'räja!':'rāja!',font,'normal'],['] after','Aptos','italic']]];
+    show(runs);
+    const first=editor.firstChild.children[1].firstChild.firstChild;
+    const last=editor.lastChild.firstChild.firstChild.firstChild;
+    if (legacy) getSelection().setBaseAndExtent(last,last.length,first,0);
+    else getSelection().setBaseAndExtent(first,0,last,last.length);
+    sessionStorage.passageModel=JSON.stringify(read());saveModel();report();
+  });
+  let wholeUndo=null;
+  function showWhole(blocks,select) {
+    logical={blocks};
+    pageView?.remove();pageView=document.createElement("section");editor.after(pageView);
+    paintLogical(false);
+    editor.replaceChildren(...[...pageView.children].map(w=>w.firstChild.cloneNode(true)));
+    editor.focus();
+    const sel=getSelection();
+    if (select) sel.setBaseAndExtent(editor.firstChild,0,editor.lastChild,editor.lastChild.childNodes.length);
+    else sel.collapse(editor.lastChild,editor.lastChild.childNodes.length);
+    const separateEnding=!select && blocks.at(-1).length===0;
+    if (!select) {
+      // Word virtualizes the paragraph at the caret. An empty ending can
+      // live only in the editor, with the preceding paragraphs on the page.
+      if (separateEnding) pageView.lastChild.remove();
+      else for (const wrapper of pageView.children) wrapper.className="OutlineElement";
+      while (editor.childElementCount>1) editor.firstChild.remove();
+    }
+    sessionStorage.wholePassage=JSON.stringify(blocks);
+    window.longPassageFixture=0;
+    window.fixturePassageView=()=>[
+      separateEnding ? [...read(pageView),...read(editor)] : read(pageView),
+      JSON.parse(sessionStorage.wholePassage)];
+    step++;report();
+  }
+  window.addEventListener("keydown",e=>{
+    if (!e.isTrusted) return;
+    if (e.altKey && ["KeyD","KeyE"].includes(e.code)) {
+      e.preventDefault();wholeUndo=null;
+      const rows=[[["raja and K","ScaGoudy","normal"]],[],[["raja and K","Aptos","normal"]]];
+      if (e.code==="KeyD") rows.push([]);
+      showWhole(rows,true);
+    } else if (wholeUndo && e.ctrlKey && e.code==="KeyZ") {
+      e.preventDefault();const original=wholeUndo;wholeUndo=null;showWhole(original,false);
+    }
+  },true);
+  editor.addEventListener("paste",e=>{
+    if (!sessionStorage.wholePassage) return;
+    e.preventDefault();e.stopImmediatePropagation();
+    const div=document.createElement("div");div.innerHTML=e.clipboardData.getData("text/html");
+    editor.append(div);
+    const rows=read(div);
+    // Live Word imports a final block as a paragraph break. Its undo history
+    // belongs to its document model, separate from Chromium's editing history.
+    if (div.lastElementChild?.matches("p") && getComputedStyle(div.lastElementChild).display==="block") rows.push([]);
+    div.remove();
+    wholeUndo=JSON.parse(sessionStorage.wholePassage);
+    showWhole(rows,false);
+  },true);
+  if (sessionStorage.wholePassage) showWhole(JSON.parse(sessionStorage.wholePassage),false);
+  else if (sessionStorage.wordPageModel) {
+    logical={blocks:JSON.parse(sessionStorage.wordPageModel)};
+    if (sessionStorage.wordParaLayout) logical.layout=JSON.parse(sessionStorage.wordParaLayout);
+    pageView=document.createElement("section");editor.after(pageView);
+    paintLogical(false);
+    window.fixturePassageView=()=>[read(pageView),JSON.parse(sessionStorage.wordPageModel)];
+    window.longPassageFixture=12;
+  } else if (sessionStorage.passageModel) {
+    window.longPassageFixture=Number(sessionStorage.longPassageFixture);
+    show(JSON.parse(sessionStorage.passageModel));
+    getSelection().collapse(editor.firstChild.firstChild.firstChild.firstChild,0);
+  }
+  window.fixturePassageLayout=()=>logical?.layout && [...pageView.children].map(w=>[
+    w.style.marginBottom,w.firstElementChild.style.lineHeight,w.querySelector(".EOP").getAttribute("data-ccp-props")]);
+  report();
+})();
+</script>

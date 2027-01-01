@@ -12,7 +12,7 @@ file(CONFIGURE OUTPUT "${bundle}/manifest.json" CONTENT "${manifest}\n" @ONLY)
 install(FILES "${bundle}/manifest.json" "${bundle}/${worker_name}"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/keyjaya/word-direct")
 
-set(direct_files shortcuts.js content.js diagnostics.html diagnostics.js
+set(direct_files shortcuts.js passage.css passage.js content.js diagnostics.html diagnostics.js
     ../word-addin/encoding-data.js ../word-addin/encoding.js)
 foreach(file IN LISTS direct_files)
     get_filename_component(name "${file}" NAME)

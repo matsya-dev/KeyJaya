@@ -1,0 +1,284 @@
+#!/usr/bin/python3
+"""Set up KeyJaya shortcuts on an Omarchy Hyprland desktop."""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+START = "-- >>> KeyJaya Word selection >>>"
+END = "-- <<< KeyJaya Word selection <<<"
+KEYS = {"J": ("Convert Word selection with KeyJaya", "word"),
+        "L": ("Cycle selected Word letter with KeyJaya", "letter")}
+MASK = 65  # Super + Shift
+ENCODING_LABEL = "Cycle KeyJaya encoding"
+
+
+def block(automatic=False):
+    flag = "" if automatic else "--from-copy "
+    lines = [START, 'if not o.cmd_missing("keyjaya-word-selection") then']
+    for key, (label, action) in KEYS.items():
+        lines.append(f'  o.bind("SUPER + SHIFT + {key}", "{label}", "/usr/bin/keyjaya-word-selection {flag}{action}")')
+    return ("\n" + "\n".join([*lines, "end", END]) + "\n").encode()
+
+
+def edit(current, enabled, active):
+    if current.count(START.encode()) != current.count(END.encode()):
+        raise ValueError("The KeyJaya shortcut block is incomplete. No change was made.")
+    new_block = block()
+    # Recognize the exact 0.1.4-1 block so an upgrade keeps custom bindings intact.
+    old_block = block(automatic=True)
+    installed = next((b for b in (new_block, old_block) if b in current), None)
+    if START.encode() in current and (not installed or current.count(START.encode()) != 1):
+        raise ValueError("The KeyJaya shortcut block has local edits. No change was made.")
+    if not enabled:
+        return current.replace(installed, b"", 1) if installed else current
+    owned = installed is not None
+    for bind in active:
+        k = (bind.get("key") or "").upper()
+        if k in KEYS and bind.get("modmask") == MASK and (
+                not owned or bind.get("description") != KEYS[k][0]):
+            raise ValueError(f"Super+Shift+{k} already has a shortcut. Your binding was kept.")
+    return current.replace(installed, new_block, 1) if owned else current + new_block
+
+
+def replace(path, content, mode):
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(content)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def bindings():
+    return json.loads(subprocess.check_output(["hyprctl", "binds", "-j"], timeout=4))
+
+
+def reload():
+    subprocess.run(["hyprctl", "reload"], check=True, stdout=subprocess.DEVNULL, timeout=4)
+    result = subprocess.check_output(["hyprctl", "configerrors"], text=True, timeout=4).strip()
+    if result and result.lower() != "ok":
+        raise ValueError(f"Hyprland reported configuration errors: {result}")
+
+
+def bindings_path():
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    link = base / "hypr/bindings.lua"
+    # Follow an existing dotfiles symlink without replacing the symlink.
+    path = link.resolve(strict=True)
+    if path.stat().st_uid != os.getuid():
+        raise ValueError("The bindings file must belong to your desktop user.")
+    return path
+
+
+def apply(path, old, new, verify):
+    mode = path.stat().st_mode & 0o777
+    if new != old:
+        if old != path.read_bytes():
+            raise ValueError("Bindings changed during setup. Run the command again.")
+        replace(path, new, mode)
+    try:
+        reload()
+        deadline = time.monotonic() + 2
+        while not verify(bindings()):
+            if time.monotonic() >= deadline:
+                raise ValueError("The live shortcut list did not match the requested setup.")
+            time.sleep(.05)
+    except Exception:
+        if old != new and path.read_bytes() == new:
+            replace(path, old, mode)
+            reload()
+        raise
+
+
+def word_keys(enabled):
+    path = bindings_path()
+    old = path.read_bytes()
+    new = edit(old, enabled, bindings())
+    def verify(active):
+        actual = {(b.get("key","").upper(), b.get("description")) for b in active if b.get("modmask") == MASK}
+        expected = {(k, v[0]) for k,v in KEYS.items()}
+        return expected.issubset(actual) if enabled else expected.isdisjoint(actual)
+    apply(path, old, new, verify)
+    print("KeyJaya Word selection shortcuts " + ("enabled." if enabled else "disabled."))
+
+
+DEFAULT = "Shift+Super+K"
+HEADER = "-- >>> KeyJaya encoding "
+FOOTER = "-- <<< KeyJaya encoding <<<"
+MODIFIERS = {"Ctrl": 4, "Alt": 8, "Shift": 1, "Super": 64}
+SYMBOLS = {"Backquote": "grave", "Plus": "plus", "PageUp": "Prior", "PageDown": "Next",
+           "ArrowLeft": "Left", "ArrowRight": "Right", "ArrowUp": "Up", "ArrowDown": "Down",
+           "Enter": "Return", "Backspace": "BackSpace", "Space": "space"}
+PUNCTUATION = {
+    "!":"exclam", '"':"quotedbl", "#":"numbersign", "$":"dollar", "%":"percent", "&":"ampersand",
+    "'":"apostrophe", "(":"parenleft", ")":"parenright", "*":"asterisk", ",":"comma", "-":"minus",
+    ".":"period", "/":"slash", ":":"colon", ";":"semicolon", "<":"less", "=":"equal", ">":"greater",
+    "?":"question", "@":"at", "[":"bracketleft", "\\":"backslash", "]":"bracketright",
+    "^":"asciicircum", "_":"underscore", "{":"braceleft", "|":"bar", "}":"braceright", "~":"asciitilde",
+}
+
+
+def chord(binding, code):
+    *mods, key = binding.split("+")
+    if len(set(mods)) != len(mods) or any(m not in MODIFIERS for m in mods):
+        raise ValueError("Choose another key combination.")
+    symbol = SYMBOLS.get(key, PUNCTUATION.get(key, key))
+    named = re.fullmatch(r"[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Tab|Insert|Delete|Home|End", key)
+    if not named and key not in SYMBOLS and key not in PUNCTUATION:
+        raise ValueError("Choose another key combination.")
+    if not 0 <= code <= 767 or binding in ("Ctrl+C", "Ctrl+Shift+J", "Backspace", "Enter"):
+        raise ValueError("Choose another shortcut.")
+    if not set(mods).difference({"Shift"}) and (len(key) == 1 or key in ("Space", "Plus", "Backquote")):
+        raise ValueError("Add a modifier to a typing key for a desktop shortcut.")
+    mask = sum(MODIFIERS[m] for m in mods)
+    # Hyprland matches the base key. Shifted punctuation can have a different
+    # base on each layout. Letters and function keys keep their logical names.
+    shifted_symbol = "Shift" in mods and (key in PUNCTUATION or key in ("Plus", "Backquote"))
+    target = f"code:{code}" if shifted_symbol and code else symbol
+    return " + ".join([*(m.upper() for m in mods), target]), mask, symbol
+
+
+def matching(entries, binding, code):
+    _, mask, symbol = chord(binding, code)
+    if binding == DEFAULT and not code:
+        code = 45  # XKB keycode for K on the stock Omarchy layout.
+    return [entry for entry in entries if entry.get("modmask") == mask and
+            (entry.get("key", "").lower() == symbol.lower() or
+             (code and (entry.get("keycode") == code or entry.get("key", "").lower() == f"code:{code}")))]
+
+
+def encoding_block(binding, code, command):
+    spec, _, _ = chord(binding, code)
+    quote = lambda value: json.dumps(str(value), ensure_ascii=False)
+    return (f"{HEADER}{binding} {code} >>>\n"
+            f"if not o.cmd_missing({quote(command)}) then\n"
+            f'  o.bind("{spec}", "{ENCODING_LABEL}", {quote(shlex.quote(str(command)))})\n'
+            f"end\n{FOOTER}").encode()
+
+
+def existing_block(old, command):
+    if HEADER.encode() not in old and FOOTER.encode() not in old:
+        return None
+    match = re.search(rb"^-- >>> KeyJaya encoding (\S+) ([0-9]{1,3}) >>>$", old, re.M)
+    if match and old.count(HEADER.encode()) == old.count(FOOTER.encode()) == 1:
+        binding, code = match[1].decode(), int(match[2])
+        # A development preview used the same managed block with a per-user
+        # executable. Keep its chord and migrate only that exact generated block.
+        for executable in (command, Path.home() / ".local/bin/keyjaya-cycle-encoding"):
+            block = encoding_block(binding, code, executable)
+            if block in old:
+                return block, binding, code
+    raise ValueError("The encoding shortcut block has local edits. Your bindings were kept.")
+
+
+def forget_binding(path, old, previous):
+    block, binding, code = previous
+    # Reverse the original append, including its separator. The block may also
+    # have acquired neighbours since installation, so handle it in place.
+    appended = b"\n" + block + b"\n"
+    if block.startswith(HEADER.encode()) and old.endswith(appended):
+        new = old[:-len(appended)]
+    else:
+        pattern = rb"(?:^\n)?^" + re.escape(block) + rb"(?:\r?\n|\Z)"
+        new, count = re.subn(pattern, b"", old, count=1, flags=re.M)
+        if count != 1:
+            raise ValueError("Could not identify the KeyJaya shortcut in your bindings.")
+
+    def released(entries):
+        return all(entry.get("description") != ENCODING_LABEL for entry in matching(entries, binding, code))
+
+    apply(path, old, new, released)
+
+
+def configure_encoding(requested=None, code=0):
+    path = bindings_path()
+    command = Path(__file__).resolve().with_name("keyjaya-cycle-encoding")
+    if not os.access(command, os.X_OK):
+        raise ValueError("The KeyJaya encoding command is missing.")
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "keyjaya"
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (state / "encoding-shortcut-v1").open("a+b") as receipt:
+        fcntl.flock(receipt, fcntl.LOCK_EX)
+        old = path.read_bytes()
+        previous = existing_block(old, command)
+        legacy = f'o.bind("SUPER + SHIFT + K", "{ENCODING_LABEL}", "{Path.home()}/.local/bin/keyjaya-cycle-encoding")'.encode()
+        if previous is None and old.splitlines().count(legacy) == 1:
+            previous = legacy, DEFAULT, 0
+        if requested == "":
+            # An installed receipt with no owned binding already means "leave
+            # unassigned" at startup. Record that intent even on a first-run conflict.
+            if not os.fstat(receipt.fileno()).st_size:
+                receipt.write(b"installed\n")
+                receipt.flush()
+            if previous:
+                forget_binding(path, old, previous)
+            return ""
+        receipt.seek(0)
+        if not requested and not previous and receipt.read(1):
+            return ""  # Respect removal from personal desktop settings.
+        binding = requested or (previous[1] if previous else DEFAULT)
+        if previous and (not requested or binding == previous[1] == DEFAULT):
+            code = previous[2]
+        active = bindings()
+        hits = matching(active, binding, code)
+        same_assignment = previous and matching(hits, previous[1], previous[2])
+        if hits and not (len(hits) == 1 and same_assignment and hits[0].get("description") == ENCODING_LABEL):
+            if requested:
+                raise ValueError("That desktop shortcut is already in use. Choose another.")
+            return ""
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "keyjaya/control.json"
+        settings = json.loads(config.read_bytes()) if config.exists() else {}
+        if not isinstance(settings, dict):
+            raise ValueError("KeyJaya settings must be a JSON object.")
+        if binding in (settings.get("wordKey", "ControlLeft"), settings.get("letterKey", "Backquote")):
+            if requested:
+                raise ValueError("A conversion already uses this shortcut.")
+            return ""
+        block = encoding_block(binding, code, command)
+        if previous:
+            pattern = rb"^" + re.escape(previous[0]) + rb"(?=\r?$)"
+            new = re.sub(pattern, lambda _: block, old, count=1, flags=re.M)
+        else:
+            new = old + b"\n" + block + b"\n"
+        if new != old or (requested and not hits):
+            def verify(entries):
+                matches = matching(entries, binding, code)
+                return len(matches) == 1 and matches[0].get("description") == ENCODING_LABEL
+            apply(path, old, new, verify)
+        elif not hits:
+            return ""
+        if not os.fstat(receipt.fileno()).st_size:
+            receipt.write(b"installed\n")
+        return binding
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["enable", "disable", "install-encoding-default", "set-encoding", "disable-encoding"])
+    parser.add_argument("binding", nargs="?")
+    parser.add_argument("code", type=int, nargs="?", default=0)
+    args = parser.parse_args()
+    if args.action in ("enable", "disable"):
+        word_keys(args.action == "enable")
+    elif os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("OMARCHY_PATH"):
+        if args.action == "set-encoding" and not args.binding:
+            parser.error("Supply the recorded shortcut.")
+        print(configure_encoding("" if args.action == "disable-encoding" else args.binding, args.code))
+    elif args.action in ("set-encoding", "disable-encoding"):
+        parser.error("Set this shortcut in your desktop keyboard settings.")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as e:
+        sys.exit(str(e))

@@ -1,5 +1,6 @@
 #pragma once
 #include "letters.hpp"
+#include "passage_encoding.hpp"
 #include "controls.hpp"
 #include "dictionary.hpp"
 #include "triggers.hpp"
@@ -9,15 +10,7 @@
 
 namespace keyjaya {
 inline std::string toBalaram(std::string_view word) {
-    constexpr std::u32string_view uni=U"āīūṛṝḷḹṅñṭḍṇśṣḥṁṃĀĪŪṚṜḶḸṄÑṬḌṆŚṢḤṀṂ";
-    constexpr std::u32string_view leg=U"äéüåèÿýìïöòëçñùààÄÉÜÅÈßÝÌÏÖÒËÇÑÙÀÀ";
-    static_assert(uni.size()==leg.size());
-    std::string result;
-    for(auto it=word.begin();it!=word.end();) {
-        uint32_t c; it=fcitx::utf8::getNextChar(it,word.end(),&c);
-        auto i=uni.find(c); result+=fcitx::utf8::UCS4ToUTF8(i==uni.npos ? c : leg[i]);
-    }
-    return result;
+    return convertPassageEncoding(word, PassageEncoding::Legacy);
 }
 inline std::string legacyTrigger(std::string_view key, std::string_view unicode) {
     static constexpr std::pair<std::string_view,std::string_view> pairs[]={
@@ -40,6 +33,19 @@ inline std::string shortExpansion(std::string_view key, OutputMode mode,
     if (unicode.empty()) return {};
     if (mode == OutputMode::Balaram) return legacyTrigger(key, unicode);
     return mode == OutputMode::Plain ? withoutDiacritics(unicode) : unicode;
+}
+inline std::vector<std::string> terminalChoices(std::string_view word, const Dictionary &dictionary,
+                                                PersonalTriggers &personal, OutputMode mode, bool allowWord) {
+    auto expansion = shortExpansion(word, mode, personal, dictionary);
+    if (!expansion.empty()) return {std::move(expansion)};
+    if (!allowWord) return {};
+    auto choices = dictionary.candidates(word, mode != OutputMode::Plain);
+    if (choices.empty()) return {};
+    if (mode == OutputMode::Balaram) {
+        for (auto &choice : choices) choice = toBalaram(choice);
+    }
+    if (choices.front() != word) choices.emplace_back(word);
+    return choices;
 }
 inline std::string cycleLetterMode(std::string_view value, bool legacy) {
     if (!legacy) return nextLetter(value);

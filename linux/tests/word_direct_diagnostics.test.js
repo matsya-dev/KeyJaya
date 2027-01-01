@@ -87,3 +87,35 @@ test("explicit reload restarts only this extension and cannot loop or run from a
   vm.runInNewContext(script,ctx); assert.equal(count,1); assert.match(pages.get("report").textContent,/already requested/);
   storage.clear();ctx.location.protocol="https:"; vm.runInNewContext(script,ctx); assert.equal(count,1);
 });
+test("shows only aggregate passage counts and distinguishes a redraw from an unobserved one",async()=>{
+  const c=start("#inspect");await tick();
+  const passageCheck={selected:4,changed:3,initial:3,matched:1,original:2,phase:"redrawn",text:c.secret};
+  c.reply(11,1,{...editor,passageCheck});
+  assert.match(c.doc.title,/selected-4 \| changed-3 \| immediate-3 \| redrawn-1 \| original-2$/);
+  assert.match(c.el("report").textContent,/saw 4 selected paragraphs.*After the editor redrew, 1 of 3.*2 showed the original/s);
+  c.reply(11,1,{...editor,passageCheck:{...passageCheck,source:"page"}});
+  assert.match(c.doc.title,/page-selection \| selected-4/);
+  assert.match(c.el("report").textContent,/from Word’s highlighted page text/);
+  c.reply(11,1,{...editor,passageCheck:{...passageCheck,source:c.secret}});
+  assert.doesNotMatch(c.doc.title,/SENSITIVE-PRIVATE-DOC|page-selection/);
+  c.reply(11,1,{...editor,passageCheck:{...passageCheck,phase:"no-redraw",matched:null,original:null}});
+  assert.match(c.el("report").textContent,/No text redraw was observed.*could not locate/);
+  for (const extra of [{selected:c.secret},{matched:4},{phase:c.secret},{original:-1}]) {
+    c.reply(11,1,{...editor,passageCheck:{...passageCheck,...extra}});
+    assert.doesNotMatch(c.titles(),/selected-4|SENSITIVE-PRIVATE-DOC/);
+  }
+});
+
+test("requires every changed paragraph on the page to confirm a Word paste",async()=>{
+  const c=start("#inspect");await tick();
+  const check={selected:4,changed:4,initial:0,matched:4,original:0,phase:"redrawn",pageCount:4,pageMatched:4};
+  function outcome(fields,last="Sent passage to Word") {
+    c.reply(11,1,{...editor,last,handled:true,passageCheck:{...check,...fields}});
+    return c.doc.title;
+  }
+  assert.match(outcome({}),/handled \| word-kept-the-converted-passage/);
+  assert.match(outcome({pageMatched:2}),/unhandled \| word-did-not-keep-the-full-passage/);
+  assert.match(outcome({pageCount:2,pageMatched:2}),/sent-passage-to-word/);
+  assert.match(outcome({phase:"interrupted"}),/sent-passage-to-word/);
+  assert.match(outcome({},"Word declined the edit"),/handled \| word-kept-the-converted-passage/);
+});

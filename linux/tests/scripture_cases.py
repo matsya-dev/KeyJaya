@@ -197,6 +197,93 @@ def run_scripture_cases(keys, tap, expect, replace_field, position, select, mult
     expect(text=altered[:end-1] + suffix, caret=end-1, selection="")
 
 
+def run_styled_word_references(reset, tap, chord, expect):
+    # Expectations describe individual character ranges, including the
+    # surrounding text. Scripture comes from the distributed text unchanged.
+    renunciation = ("Arjuna said: O mighty-armed one, I wish to understand the purpose of renunciation "
+                    "[tyāga] and of the renounced order of life [sannyāsa], O killer of the Keśī demon, master of the senses.")
+    cases = (("BG1.1VTR", dict(UNICODE_REFERENCES)["BG1.1VTR"], [VERSE]),
+             ("BG1.1-3VTR", dict(UNICODE_REFERENCES)["BG1.1-3VTR"], [VERSE,VERSE_2,VERSE_3]),
+             ("BG18.1TR", renunciation + BREAK + "Bhagavad-gītā 18.1", ["tyāga","sannyāsa"]),
+             ("BG1.1", VERSE, [VERSE]))
+    legacy = str.maketrans("āīūṛṅñṭḍṇśṣḥṁṃĀĪŪṚṄÑṬḌṆŚṢḤṀṂ","äéüåìïöòëçñùààÄÉÜÅÌÏÖÒËÇÑÙÀÀ")
+    keys = {"B":48,"G":34,"V":47,"T":20,"R":19,"1":2,"3":4,"8":9,".":52,"-":12}
+    for hotkey,font in ((60,"ScaGoudy"),(61,"Aptos")):
+        encode = (lambda text: text.translate(legacy)) if hotkey==60 else (lambda text:text)
+        for ref,unicode,terms in cases:
+            def check(value, italic, caret=True):
+                body="See [" + value + "] (note)"
+                ranges=[]
+                start=0
+                for word in [*italic,"(note)"]:
+                    start=body.index(word,start)
+                    end=start+len(word)
+                    ranges.append([start,end])
+                    start=end
+                return expect(f"{font} {ref} text, exact italic spans, font and caret",lambda s:
+                    all(v.replace("\u00a0"," ")==body for v in s[:2]) and
+                    (not caret or s[2]==5+len(value)) and len(s)>17 and s[17]==[ranges,[font]])
+            reset(hotkey,font)
+            model_paste = ref in ("BG1.1VTR","BG18.1TR")
+            chord(42,65 if model_paste else 66)  # In scripture tests, Shift+F7 enables the Word paste importer.
+            check("",[])
+            for char in ref:
+                if char.isalpha(): chord(42,keys[char])
+                else: tap(keys[char])
+            source=check(ref,[])
+            tap(29)
+            output=encode(unicode)
+            styled=[encode(word) for word in terms]
+            check(output,styled)
+            expect("Word redrew the styled output",lambda s:s[5]>source[5])
+            check(output,styled)
+            if model_paste:
+                expect("Word accepted exactly one rich paste",lambda s:s[18]==1)
+                chord(29,44)
+                check(ref,[])
+                tap(105)  # Invoke the same trigger with the caret inside its suffix.
+                expect("caret before the R suffix",lambda s:s[2]==5+len(ref)-1)
+                tap(29)
+                check(output,styled)
+            tap(14)
+            check(ref,[])
+            tap(29)
+            check(output,styled)
+            for key in (57,30,49,32): tap(key)
+            saved=check(output+" and",styled)
+            chord(29,19)
+            expect("reopened saved rich scripture",lambda s:s[4]>saved[4])
+            check(output+" and",styled,caret=False)
+        # Backspace must also recover a reference the writer typed in italics.
+        ref="BG1.1VTR"
+        reset(hotkey,font)
+        chord(42,63)  # Shift+F5 starts in an italic model-backed run.
+        for char in ref:
+            if char.isalpha(): chord(42,keys[char])
+            else: tap(keys[char])
+        original="See ["+ref+"] (note)"
+        def original_italic(s):
+            return s[:3]==[original,original,5+len(ref)] and len(s)>17 and s[17]==[[[0,len(original)]],[font]]
+        source=expect("italic source reference",original_italic)
+        tap(29)
+        out=encode(dict(UNICODE_REFERENCES)[ref])
+        end=5+len(out)
+        body="See ["+out+"] (note)"
+        expect("upright translation and citation inside an italic paragraph",lambda s:
+               s[5]>source[5] and s[:3]==[body,body,end] and s[17]==[[[0,5+len(encode(VERSE))],[end,len(body)]],[font]])
+        tap(14)
+        expect("Backspace restored the italic reference and original caret",original_italic)
+        reset(hotkey,font)
+        chord(42,67)  # A different Word paragraph paints the same trigger.
+        for char in ref:
+            if char.isalpha(): chord(42,keys[char])
+            else: tap(keys[char])
+        tap(29)
+        expect("matching text in another paragraph never authorizes paste",lambda s:
+               len(s)>19 and s[19] and s[:2]==[original,original] and s[18]==0)
+    print("PASS scripture replacement on painted pages and clipboard selections, exact bounds, saved styles, caret and Backspace in both fonts",flush=True)
+
+
 def run_word_references(reset, tap, chord, expect):
     legacy_verse = ("dharma-kñetre kuru-kñetre samavetä yuyutsavaù\u2028"
                     "mämakäù päëòaväç caiva kim akurvata saïjaya")

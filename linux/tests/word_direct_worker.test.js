@@ -86,6 +86,10 @@ test("Only packaged diagnostics writes a Word tab's session setting; native rece
   assert.equal(await msg(undo,ui),null);
   assert.equal((await msg(undo,doc)).ok,true);
   assert.deepEqual(sent.at(-1),{command:"undo-remove-selection"});
+  const history={...undo,command:"history"};
+  assert.equal((await msg(history,{...doc,documentId:"previous"})).ok,false);
+  assert.equal((await msg(history,doc)).ok,true);
+  assert.deepEqual(sent.at(-1),{command:"undo-history"});
 
   events.native({active:true,settings:{version:1,mode:"balaram",paused:false,wordKey:"ControlLeft",letterKey:"Backquote",italics:true}});
   assert.equal((await msg(format,{...doc,frameId:3})).ok,false);
@@ -151,5 +155,12 @@ test("Word sends one explicit dictionary token to the local lookup host",async()
   assert.equal(calls.length,sent);
   for (const passage of ["", "bad\0text", "a".repeat(200001)]) {
     answer={passage};assert.deepEqual(await msg(scripture,doc),{ok:false});
+  }
+  const styled={...scripture,autoItalics:true};
+  answer={runs:[["verse",true],["\n\ntranslation\n\ncitation",false]]};
+  assert.deepEqual(await msg(styled,doc),{ok:true,...answer});
+  assert.deepEqual(calls.at(-1),["org.keyjaya.word_lookup",{styledReference:reference}]);
+  for (const runs of [[],[["text",1]],[["",false]],[["bad\0text",true]],[["a".repeat(200000),true],["b",false]]]) {
+    answer={runs};assert.deepEqual(await msg(styled,doc),{ok:false});
   }
 });

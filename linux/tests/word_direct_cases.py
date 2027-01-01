@@ -16,7 +16,7 @@ def run(tap, chord, status, expect):
         ("element caret between different runs", "K!", "K!", 29, 1),
         ("element caret between paragraphs", "K!", "K!", 29, 1),
         ("annotation outside a normal text run", "K", "K", 29, 1),
-        ("backwards noncollapsed selection", "K", "K", 29, 0),
+        ("backwards selected Legacy trigger", "K", "Kåñëa", 29, 5),
         ("document face changes while Ctrl is down", "K", "K", 29, 1),
         ("Balaram SP with a caret between its letters", "(SP)!", "(Çréla Prabhupäda)!", 29, 17),
         ("Unicode SP with a caret between its letters", "(SP)!", "(Śrīla Prabhupāda)!", 29, 17),

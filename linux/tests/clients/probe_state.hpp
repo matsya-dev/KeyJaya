@@ -25,11 +25,11 @@ public:
     }
 
     void publish(bool focused, const std::string &text, int caret,
-                 const std::string &selection, const std::string &italicText = {}) {
+                 const std::string &selection, const std::string &italicText = {}, const std::string &legacyText = {}) {
         const auto json = std::string("{\"focused\":") + (focused ? "true" : "false") +
                           ",\"text\":" + quoted(text) + ",\"caret\":" +
                           std::to_string(caret) + ",\"selection\":" + quoted(selection) +
-                          ",\"italic\":" + quoted(italicText) + "}\n";
+                          ",\"italic\":" + quoted(italicText) + ",\"legacy\":" + quoted(legacyText) + "}\n";
         if (json == previous_) return;
         const auto tmp = path_ + ".tmp";
         std::ofstream stream(tmp, std::ios::binary | std::ios::trunc);

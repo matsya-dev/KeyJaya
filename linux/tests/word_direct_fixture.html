@@ -14,6 +14,15 @@ let step = 0, shortcut = 0, inputCount = 0, ctrlReleases = 0, focusClicks = 0, d
 let proofedExpansion=null, removedProofSuffix=false;
 let modelTypingItalic = false, pendingText="", paintTimer, proofSelection=null;
 let scripturePages=null;
+let scripturePasteHistory=null,scripturePasteCount=0;
+let scriptureModelRange=null;
+let scriptureHighlight=null;
+function clearScriptureHighlight() {
+    if (!scriptureHighlight) return;
+    scriptureHighlight.page.remove();
+    scriptureHighlight.clip.remove();
+    scriptureHighlight=null;
+}
 const previousPages=()=>Array.from(scripturePages?.children || []).slice(0,-1);
 const pagePrefix=()=>previousPages().map(page=>page.textContent).join('');
 const current = () => pagePrefix()+editor.textContent;
@@ -25,10 +34,13 @@ italicButton.addEventListener('click',()=>{
     modelTypingItalic=!modelTypingItalic;report();
 });
 let reportVersion=0;
+async function fingerprint(text) {
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+}
 async function summarize(text) {
     if (!text || text.length<4096) return text;
-    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text.replaceAll('\u00a0',' ')));
-    return 'sha256:'+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+    return 'sha256:'+await fingerprint(text.replaceAll('\u00a0',' '));
 }
 async function report() {
     const version=++reportVersion;
@@ -51,12 +63,37 @@ async function report() {
         caret, fontAtCaret.split(',')[0], navigation, step, shortcut, inputCount, ctrlReleases, focusClicks, document.hasFocus() && document.activeElement === editor, italicText,
         sessionStorage.modelItalic==="true",Number(sessionStorage.formatCount)||0,modelTypingItalic,ribbon.dataset.relatched==="true",
         scripturePages?.childElementCount || 0];
-    if (state.slice(0,2).some(text=>text?.length>=4096)) {
+    if (window.fixturePassageView) state.push(window.fixturePassageView());
+    if (window.longPassageFixture) {
+        state[0]=state[1]=""; state[11]=[];state.push(window.longChangeSettled===true);
+        state[17]=await Promise.all(state[17].map(blocks=>fingerprint(JSON.stringify(blocks))));
+        if (window.fixturePassageLayout?.()) state.push(window.fixturePassageLayout());
+    } else if (state.slice(0,2).some(text=>text?.length>=4096)) {
         [state[0],state[1]]=await Promise.all(state.slice(0,2).map(summarize));
+    } else if (!window.fixturePassageView && JSON.parse(localStorage.model || '{}').scripture) {
+        const spans=[],fonts=new Set();
+        let start=0;
+        for (const surface of [...previousPages(),editor]) {
+          const walk=document.createTreeWalker(surface,NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const n=walk.currentNode,style=getComputedStyle(n.parentElement),end=start+n.length;
+            if (!n.length) continue;
+            fonts.add(style.fontFamily.split(",")[0].replaceAll('"',''));
+            if (style.fontStyle==="italic") {
+                if (spans.at(-1)?.[1]===start) spans.at(-1)[1]=end;
+                else spans.push([start,end]);
+            }
+            start=end;
+          }
+        }
+        state.push([spans,[...fonts]],scripturePasteCount,scriptureHighlight?.wrongParagraphSettled===true);
     }
-    if (version===reportVersion) document.title='KJ '+JSON.stringify(state);
+    // Chromium collapses repeated ASCII spaces in a window title. Escape them
+    // inside the JSON so the test driver observes the actual editor text.
+    if (version===reportVersion) document.title='KJ '+JSON.stringify(state).replace(/ {2,}/g,s=>"\\u0020".repeat(s.length));
 }
 function render(font, text, caret) {
+    clearScriptureHighlight();
     scripturePages?.remove();scripturePages=null;
     clearTimeout(paintTimer);pendingText="";
     proofSelection=null;
@@ -80,6 +117,50 @@ document.getElementById('focus-pad').addEventListener('pointerdown',e=>{
     if (!e.isTrusted || e.button!==0) return;
     e.preventDefault(); editor.focus(); focusClicks++; report();
 });
+// Word can keep the editable DOM caret collapsed, paint the selection in its
+// page view, and forward subsequent keys and paste to its clipboard surface.
+window.addEventListener('keydown',e=>{
+    const p=editor.querySelector('[data-model-paste]');
+    if (!e.isTrusted || !p || (e.target!==editor && e.target!==scriptureHighlight?.clip) ||
+        !e.shiftKey || e.ctrlKey || e.key!=='ArrowLeft') return;
+    const source=p.textContent.match(/^See \[(BG[\d.]+(?:VTR|TR))\] \(note\)$/)?.[1];
+    if (!source || p.dataset.projectScripture!=='true') return;
+    e.preventDefault();
+    if (!scriptureHighlight) {
+        const page=document.createElement('div'),clip=document.createElement('div');
+        page.className='ParaWrappingDiv';clip.id='WACViewPanel_ClipboardElement';clip.className='WACEditing';
+        clip.contentEditable='true';document.body.append(page,clip);
+        scriptureHighlight={page,clip,size:0};
+    }
+    const h=scriptureHighlight,size=++h.size, start=5+source.length-size;
+    const page=p.cloneNode(false),run=p.querySelector('.TextRun');
+    for (const [value,marked] of [[p.textContent.slice(0,start),false],[source.slice(-size),true],[p.textContent.slice(5+source.length),false]]) {
+        const part=run.cloneNode(true);part.firstElementChild.textContent=value;
+        if (marked) part.classList.add('Selected');
+        page.append(part);
+    }
+    h.page.replaceChildren(page);
+    if (p.dataset.wrongParagraph && size===source.length) {
+        page.setAttribute('paraid','other-paragraph');
+        setTimeout(()=>{h.wrongParagraphSettled=true;report();},900);
+    }
+    const walk=document.createTreeWalker(p,NodeFilter.SHOW_TEXT),range=document.createRange();
+    let offset=0;
+    while (walk.nextNode()) {
+        const n=walk.currentNode;
+        if (offset<=start && start<offset+n.length) range.setStart(n,start-offset);
+        if (offset<5+source.length && 5+source.length<=offset+n.length) {range.setEnd(n,5+source.length-offset);break;}
+        offset+=n.length;
+    }
+    scriptureModelRange=range;
+    if (source.startsWith('BG18')) {
+        const selected=page.cloneNode(false);
+        selected.append(page.querySelector('.Selected').cloneNode(true));
+        h.clip.replaceChildren(selected);h.clip.focus();
+        getSelection().selectAllChildren(selected.firstChild.firstChild);
+        if (displayedFont==='Aptos') h.page.replaceChildren();
+    } else getSelection().collapse(range.endContainer,range.endOffset);
+});
 window.addEventListener('keydown', e => {
     if (!e.isTrusted || e.target!==editor) return;
     if (scripturePages && e.ctrlKey && e.shiftKey && e.code==='ArrowUp') {
@@ -96,12 +177,32 @@ window.addEventListener('keydown', e => {
     if (!e.ctrlKey && (e.code === 'F2' || e.code === 'F3')) {
         e.preventDefault(); start(e.code === 'F2' ? 'ScaGoudy' : 'Aptos');
     }
-    if ((e.code==='F8' || e.code==='F1') && !e.ctrlKey && !e.altKey && e.shiftKey) {
+    if (e.ctrlKey && e.code==="KeyZ" && scripturePasteHistory && current()===scripturePasteHistory.after) {
+        e.preventDefault();
+        const {paragraph,at}=scripturePasteHistory;scripturePasteHistory=null;
+        editor.replaceChildren(paragraph);
+        const walk=document.createTreeWalker(paragraph,NodeFilter.SHOW_TEXT);
+        let offset=0;
+        while (walk.nextNode()) {
+            const n=walk.currentNode;
+            if (offset+n.length>=at) {getSelection().collapse(n,at-offset);break;}
+            offset+=n.length;
+        }
+        saveModel();report();return;
+    }
+    const scripturePaste=document.documentElement.dataset.scriptureTests==="on" && ["F7","F5","F9"].includes(e.code);
+    if ((scripturePaste || ['F8','F1'].includes(e.code)) && !e.ctrlKey && !e.altKey && e.shiftKey) {
         e.preventDefault();render(displayedFont,'See [] ',5);
         const run=editor.querySelector('.TextRun'), note=run.cloneNode(true);
         run.dataset.contrast='auto';
         note.firstElementChild.textContent='(note)';note.style.fontStyle='italic';
         run.after(note);run.parentNode.dataset.scriptureFixture='true';
+        scripturePasteHistory=null;scripturePasteCount=0;
+        if (scripturePaste) run.parentNode.dataset.modelPaste='true';
+        if (e.code==='F7' || e.code==='F9') run.parentNode.dataset.projectScripture='true';
+        if (e.code==='F9') run.parentNode.dataset.wrongParagraph='true';
+        modelTypingItalic=e.code==='F5';
+        if (modelTypingItalic) run.style.fontStyle='italic';
         if (e.code==='F1') run.parentNode.dataset.editEarlierPage='true';
         run.parentNode.setAttribute('paraid','citation-test');run.parentNode.setAttribute('paraeid','word-test');
         saveModel();report();return;
@@ -333,8 +434,41 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => {
     if (e.key === 'Control') { ctrlReleases++; report(); }
+    if (e.isTrusted && !scriptureHighlight && e.target===editor && e.key.startsWith('Arrow')) {
+        const sel=getSelection();
+        scriptureModelRange=sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0).cloneRange() : null;
+    }
 });
 document.addEventListener('selectionchange', report);
+document.addEventListener("paste",e=>{
+    const p=editor.querySelector("[data-model-paste]");
+    if (!p || (e.target!==editor && e.target!==scriptureHighlight?.clip)) return;
+    e.preventDefault();
+    const sel=getSelection(),html=e.clipboardData.getData("text/html");
+    const projected=scriptureHighlight;
+    if (projected ? e.target!==document.activeElement :
+        sel.isCollapsed || !p.contains(sel.anchorNode) || !p.contains(sel.focusNode)) return;
+    const range=(projected ? scriptureModelRange : sel.getRangeAt(0)).cloneRange(),end=range.cloneRange();
+    end.setStart(p,0);
+    const paragraph=p.cloneNode(true),at=end.toString().length,selected=range.toString();
+    // Word imports at its own typing caret until a keyboard selection changes
+    // the document range. Selecting a DOM Range alone leaves the trigger intact.
+    const model=scriptureModelRange;
+    if (!model || model.compareBoundaryPoints(Range.START_TO_START,range)!==0 ||
+        model.compareBoundaryPoints(Range.END_TO_END,range)!==0) range.collapse(false);
+    const template=document.createElement("template");
+    template.innerHTML=html;
+    if (template.content.textContent!==e.clipboardData.getData("text/plain")) return;
+    // The document importer owns the paste and its undo item. It reads
+    // the received HTML and publishes the edit after the handler returns.
+    setTimeout(()=>{
+        if (!p.isConnected || (projected ? scriptureHighlight!==projected : sel.toString()!==selected)) return;
+        if (projected) {editor.focus();clearScriptureHighlight();}
+        sel.removeAllRanges();sel.addRange(range);
+        if (!document.execCommand("insertHTML",false,html)) return;
+        scripturePasteHistory={paragraph,at,after:current()};scripturePasteCount++;report();
+    },20);
+});
 for (const event of ['focus','blur','focusin','focusout','pageshow'])
     window.addEventListener(event,()=>queueMicrotask(report),true);
 editor.addEventListener('beforeinput',e=>{
@@ -345,12 +479,16 @@ editor.addEventListener('beforeinput',e=>{
 });
 function saveModel() {
     const model={font:displayedFont,text:current()};
+    model.scripture=!!editor.querySelector('[data-scripture-fixture]');
     if (editor.querySelector('[data-hidden-ribbon],[data-scripture-fixture]')) {
-        const nodes=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);
-        model.runs=scripturePages ? [[pagePrefix(),'normal']] : [];
-        while (nodes.nextNode()) {
+        model.runs=[];
+        for (const surface of [...previousPages(),editor]) {
+          const nodes=document.createTreeWalker(surface,NodeFilter.SHOW_TEXT);
+          while (nodes.nextNode()) {
             const node=nodes.currentNode;
-            if (node.length) model.runs.push([node.data,getComputedStyle(node.parentElement).fontStyle]);
+            const style=getComputedStyle(node.parentElement);
+            if (node.length) model.runs.push([node.data,style.fontStyle,style.fontFamily]);
+          }
         }
     }
     localStorage.model=JSON.stringify(model);
@@ -372,15 +510,31 @@ function proofreadReference() {
         const base=p.querySelector('.TextRun'), body=text.slice(0,-note.textContent.length);
         const cut=source ? 7 : at-3;
         // Live Word can proof a multi-part passage into dozens of separate runs.
-        const chunks=body.includes('\u2028\u2028') ? body.match(/\S+\s*|\s+/gu) : [body.slice(0,cut),body.slice(cut)];
-        const runs=chunks.map(value=>{
+        const chunks=[];
+        let offset=0;
+        for (const [text,style,font] of JSON.parse(localStorage.model).runs) {
+            const value=text.slice(0,body.length-offset);
+            if (value) {
+                const parts=body.includes('\u2028\u2028') ? value.match(/\S+\s*|\s+/gu) :
+                    [value.slice(0,Math.max(0,cut-offset)),value.slice(Math.max(0,cut-offset))];
+                for (const part of parts) if (part) chunks.push([part,style,font]);
+            }
+            offset+=value.length;
+            if (offset===body.length) break;
+        }
+        const runs=chunks.map(([value,style,font])=>{
             const run=base.cloneNode(false), inner=document.createElement('span');
+            run.style.fontStyle=style;run.style.fontFamily=font;
             inner.className='NormalTextRun SpellingErrorV2Themed';
             inner.textContent=value;run.append(inner);return run;
         });
         p.replaceChildren(...runs,note);
-        const last=runs.at(-1).firstChild.firstChild;
-        getSelection().collapse(last,last.length-(body.length-at));
+        let before=0;
+        for (const run of runs) {
+            const node=run.firstChild.firstChild;
+            if (before+node.length>=at) {getSelection().collapse(node,at-before);break;}
+            before+=node.length;
+        }
         if (at>700 && / (1\.1-3|1\.17\.1-200)$/.test(text.slice(0,at))) {
             // Word keeps the earlier page in its layout while only the final
             // fragment is editable. Both fragments carry the same paragraph IDs.
@@ -403,6 +557,7 @@ function proofreadReference() {
     });
 }
 editor.addEventListener('input',()=>{
+    scriptureModelRange=null;
     // Word can show the new text transiently yet copy the previous saved
     // expansion when a browser edit bypassed its proofed selection.
     if (proofedExpansion && !removedProofSuffix && current().includes('SG7')) {
@@ -444,8 +599,9 @@ if (localStorage.model) {
     const {font,text,runs} = JSON.parse(localStorage.model); render(font, text, 1);
     if (runs) {
         const base=editor.querySelector('.TextRun'), p=base.parentElement;
-        p.replaceChildren(...runs.map(([value,style])=>{
+        p.replaceChildren(...runs.map(([value,style,runFont])=>{
             const run=base.cloneNode(true);
+            if (runFont) run.style.fontFamily=runFont;
             run.style.fontStyle=style;run.firstElementChild.textContent=value;
             return run;
         }));

@@ -7,7 +7,7 @@ def check_dictionary(font, reset, tap, chord, content, expect, clipboard):
     legacy = font == "ScaGoudy"
     first, second = ("räja", "räjä") if legacy else ("rāja", "rājā")
     mandala = "maëòala" if legacy else "maṇḍala"
-    keyboard = {"a":30,"d":32,"j":36,"l":38,"m":50,"n":49,"q":16,"r":19,"z":44,"v":47,"y":21,"s":31,"p":25,"u":22,"-":12,"2":3,"4":5,"t":20,"h":35}
+    keyboard = {"a":30,"d":32,"j":36,"l":38,"m":50,"n":49,"q":16,"r":19,"z":44,"v":47,"y":21,"s":31,"p":25,"u":22,"-":12,"2":3,"4":5,"t":20,"h":35,"g":34,"i":23,"e":18,"k":37}
 
     def start(token):
         reset(60 if legacy else 61, font)
@@ -37,6 +37,16 @@ def check_dictionary(font, reset, tap, chord, content, expect, clipboard):
     for source, result in (("24th","twenty-fourth"),
                            ("Vyasa-puja","Vyäsa-püjä" if legacy else "Vyāsa-pūjā")):
         start(source); tap(29); check(result)
+        tap(14); check(source)
+    for source, unicode, balaram in (("Gita","Gītā","Gétä"), ("Radhe","Rādhe","Rädhe"),
+                                      ("das","dās","däs"), ("Vasistha","Vasiṣṭha","Vasiñöha"),
+                                      ("gurukula","gurukula","gurukula")):
+        initial = start(source)
+        tap(29)
+        check(balaram if legacy else unicode)
+        if source == unicode:
+            expect("first tap accepted the common unaccented spelling", lambda s:s[7]>initial[7])
+            tap(29); check("guruküla" if legacy else "gurukūla")
         tap(14); check(source)
     assert clipboard()=="private marker", "Direct dictionary lookup altered the clipboard"
 

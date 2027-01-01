@@ -103,7 +103,7 @@ def check_installations(work, package, version, previous, settings):
 
     upgrade = work / "upgrade"
     previous_version = output("pacman", "-Qp", previous).split()[1]
-    assert previous_version in ("0.4.1-1", "0.5.0-1", "0.5.1-1"), previous_version
+    assert previous_version in ("0.4.1-1", "0.5.0-1", "0.5.1-1", "0.6.0-1"), previous_version
     install(upgrade, previous, previous_version)
     shutil.copytree(upgrade / "usr/share/keyjaya/word-direct", work / "previous-extension")
     custom = {**DEFAULTS, "mode":"balaram", "wordKey":"Ctrl+F9", "letterKey":"Alt+L", "contractions":True}
@@ -125,17 +125,17 @@ def check_installations(work, package, version, previous, settings):
         before[name] = tray_start(upgrade, home)
         supplied = json.loads(control_bytes)
         assert before[name] == {key:supplied.get(key, default) for key, default in DEFAULTS.items()}, name
-        if previous_version == "0.5.1-1":
+        if previous_version in ("0.5.1-1", "0.6.0-1"):
             assert trigger_snapshot(upgrade, home) == (json.loads(trigger_bytes) if trigger_bytes is not None else {}), name
 
     install(upgrade, package, version)
     assert f"[ALPM] upgraded {PACKAGE} ({previous_version} -> {version})" in (upgrade / "pacman.log").read_text()
-    if previous_version == "0.5.1-1":
+    if previous_version in ("0.5.1-1", "0.6.0-1"):
         script = "process.stdout.write(JSON.stringify(require(process.argv[1]).triggers))"
         old = json.loads(output("node", "-e", script, work / "previous-extension/encoding-data.js"))
         current = json.loads(output("node", "-e", script, upgrade / "usr/share/keyjaya/word-direct/encoding-data.js"))
         assert old and all(current.get(key) == value for key, value in old.items())
-        print(f"PASS all {len(old)} bundled 0.5.1 triggers preserved in Unicode and Legacy", flush=True)
+        print(f"PASS all {len(old)} bundled {previous_version} triggers preserved in Unicode and Legacy", flush=True)
     for name, (control_bytes, trigger_bytes) in profiles.items():
         home = upgrade / "home" / name
         config = home / ".config/keyjaya"

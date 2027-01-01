@@ -1,4 +1,5 @@
 #include "dictionary.hpp"
+#include "passage_encoding.hpp"
 #include <iostream>
 #include <initializer_list>
 #include <utility>
@@ -31,6 +32,10 @@ int main(int argc, char **argv) {
     // Rama has a duplicate case variant and Balarama spellings in the raw
     // cycle record. Neither should appear as an extra Unicode step.
     bool ok = check("Rama", {"Rāma", "Ramā", "Rāmā"});
+    using keyjaya::convertPassageEncoding;
+    using keyjaya::PassageEncoding;
+    ok &= convertPassageEncoding("R\u0304\u0323 — e\u0301 ṃṁ", PassageEncoding::Legacy) == "È — e\u0301 àà";
+    ok &= convertPassageEncoding("Kåñëa\nC\u0327re\u0301", PassageEncoding::Unicode) == "Kṛṣṇa\nŚrī";
     ok &= check("rama", {"rāma", "ramā", "rāmā"});
     ok &= check("RAMA", {"RĀMA", "RAMĀ", "RĀMĀ"});
     ok &= check("Krishna", {"Kṛṣṇa", "Kṛṣṇā"});

@@ -33,6 +33,17 @@
     if (typeof text !== "string" || !validMode(mode)) return null;
     return (mode === "balaram" ? translate(text.normalize("NFC"), legacy, indic) : text).normalize("NFC");
   }
+  function passage(text, destination) {
+    if (typeof text !== "string" || (destination !== "unicode" && destination !== "balaram")) return null;
+    const [from, to] = destination === "unicode" ? [legacy, indic] : [indic, legacy];
+    // Preserve the exact representation of unrelated text. Compose common
+    // decomposed diacritics only when the resulting letter has a mapping.
+    return text.replace(/[^\p{M}]\p{M}*/gu, cluster => {
+      const normalized = cluster.normalize("NFC");
+      const mapped = translate(normalized, from, to);
+      return mapped === normalized ? cluster : mapped;
+    });
+  }
   function shortTrigger(token, mode) {
     const pair = triggers.get(token);
     if (!pair || !validMode(mode)) return null;
@@ -99,5 +110,5 @@
     if (!Array.isArray(values)) throw new TypeError("Expected Unicode dictionary candidates as an array");
     return [...new Set(values.filter(v => typeof v === "string" && v).map(v => encode(v, mode)))].filter(v => v !== text);
   }
-  return Object.freeze({resolveFont, encode, decode, shortTrigger, scripture, nextLetter, wordCandidates});
+  return Object.freeze({resolveFont, encode, decode, passage, shortTrigger, scripture, nextLetter, wordCandidates});
 });

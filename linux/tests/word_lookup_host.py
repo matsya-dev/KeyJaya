@@ -30,7 +30,7 @@ def verify(exe):
         assert ranked[:len(expected)] == expected, (token, ranked)
         assert run((token+'\n').encode()).stdout.decode().splitlines() == ranked
     assert lookup("guru")["italic"] and not lookup("Krishna")["italic"]
-    assert not lookup("Vyasa-puja")["italic"]
+    assert not lookup("Vyasa-puja")["italic"] and not lookup("Prabhupada")["italic"]
     assert word("1,020th") == ["one thousand twentieth"]
     assert word("Vyasa‑puja") == ["Vyāsa‑pūjā"]
     assert word("qzzzx") == []
@@ -39,7 +39,36 @@ def verify(exe):
         passage = lookup("CC1.17.1-200" + suffix, "reference")["passage"]
         assert passage.endswith(citation) and len(passage) == length + len(citation)
     assert lookup("CC1.999.1R", "reference") == {"passage": ""}
-    for data in (b'{"reference":"CC1.17.1-201R"}', b'{"reference":"xx"}', b'{}', b'[]', b'{"token":null}', b'{"token":"raja","text":"other"}',
+    def styled_reference(ref):
+        runs=lookup(ref,"styledReference")["runs"]
+        assert "".join(text for text,_ in runs)==lookup(ref,"reference")["passage"]
+        return runs
+    verse=lookup("BG1.1","reference")["passage"]
+    translation=lookup("BG1.1T","reference")["passage"]
+    assert styled_reference("BG1.1VTR")==[[verse,True],["\n\n"+translation+"\n\nBhagavad-gītā 1.1",False]]
+    assert [s for s,i in styled_reference("BG18.1TR") if i]==["tyāga","sannyāsa"]
+    assert [s for s,i in styled_reference("BG12.10TR") if i]==["bhakti-yoga"]
+    assert styled_reference("CC1.999.1R")==[]
+    for suffix in ("R","VTR"):
+        runs=styled_reference("CC1.17.1-200"+suffix)
+        assert runs[0][1] and not runs[-1][1] and runs[-1][0].endswith(citation)
+    assert lookup(["balaram","balaram","Kåñëa","rāja","raja","K"], "words") == ["Kåñëa","räja","räja","Kåñëa"]
+    assert lookup(["unicode","unicode","Kåñëa","Kṛṣṇa","raja","café","mañana"], "words") == ["Kṛṣṇa","Kṛṣṇa","rāja","café","mañana"]
+    assert lookup(["unicode","plain","mañana","café","pañca","räjä"], "words") == ["mañana","café","panca","raja"]
+    assert word("Kauravas")[0] == "Kauravas"
+    assert lookup(["unknown","unicode","kñatriya","puruña","Kurukñetra","pañca","yajña","sañjaya"],
+                  "words") == ["kṣatriya","puruṣa","Kurukṣetra","pañca","yajña","sañjaya"]
+    assert lookup(["balaram","unicode","zzäñçé"],"words") == ["zzāṣśī"]
+    assert lookup(["unicode","balaram","José","vis-à-vis","déjà","mañana","pañca","yajña","sañjaya"],
+                  "words") == ["José","vis-à-vis","déjà","mañana","païca","yajïa","saïjaya"]
+    assert lookup(["balaram","plain","räja","K","rāja"], "words") == ["raja","Krsna","raja"]
+    for source,expected in (("unicode","rāja"),("balaram","räja"),("plain","raja")):
+        styled = lookup(["balaram",source,"raja","räja","guru","and","K","SP","Guru","Vyasa-puja","guru‑bhakti"], "styledWords")
+        assert styled[:4] == [[expected,True],[expected,True],["guru",True],["and",False]]
+        assert [italic for text,italic in styled[4:]] == [False,False,False,False,True]
+    for data in (b'{"styledWords":["unicode","unicode","two--words"]}', b'{"styledWords":["unicode","unicode","raja-"]}',
+                 b'{"words":["unicode","auto","raja"]}', b'{"words":["unicode","unicode","two words"]}',
+                 b'{"words":["bogus","unicode","raja"]}', b'{"words":[]}', b'{"reference":"CC1.17.1-201R"}', b'{"reference":"xx"}', b'{}', b'[]', b'{"token":null}', b'{"token":"raja","text":"other"}',
                  b'{"token":"one word"}', b'{"token":"raja\\u0000"}', b'{"token":"raja"}{}', b'{'):
         p = run(frame(data), ORIGIN)
         assert p.returncode and p.stdout == b'' and p.stderr == b'', data

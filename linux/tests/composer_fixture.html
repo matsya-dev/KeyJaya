@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<div contenteditable="true" role="textbox" aria-multiline="true" id="composer"><p><br></p></div>
+<script>
+const editor = document.getElementById("composer");
+let edits = 0;
+function report() {
+    const selection = getSelection();
+    let caret = -1;
+    if (editor.contains(selection.focusNode)) {
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.setEnd(selection.focusNode, selection.focusOffset);
+        caret = range.toString().length;
+    }
+    document.title = "KJ composer " + JSON.stringify([editor.textContent, caret, selection.toString(), edits]);
+}
+editor.addEventListener("input", () => { edits++; report(); });
+document.addEventListener("selectionchange", report);
+editor.focus();
+report();
+</script>

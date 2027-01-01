@@ -6,6 +6,11 @@ const path = require("node:path");
 const vm = require("node:vm");
 const api = require("./encoding.js");
 
+test("passage encoding composes mapped letters and preserves unrelated combining marks", () => {
+  assert.equal(api.passage("R\u0304\u0323 — e\u0301 ṃṁ", "balaram"), "È — e\u0301 àà");
+  assert.equal(api.passage("Kåñëa\nC\u0327re\u0301", "unicode"), "Kṛṣṇa\nŚrī");
+});
+
 test("Gita ranges use the whole reference and group a shared translation once", () => {
   const get = token => api.scripture(token, "unicode");
   const gap = "\u2028\u2028";
